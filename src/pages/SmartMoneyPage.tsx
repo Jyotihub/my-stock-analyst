@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Users, RefreshCw, Plus } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../hooks/useAuth';
@@ -12,14 +12,42 @@ const DEFAULT_INVESTORS = [
   'Dolly Khanna',
 ];
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+async function triggerSmartMoneyWorker(investorId: string, accessToken: string): Promise<void> {
+  const response = await fetch('/api/smart-money-worker', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ investor_id: investorId }),
+  });
+  if (!response.ok) {
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    const message = isRecord(payload) && typeof payload.error === 'string'
+      ? payload.error
+      : 'Could not start the filing sync.';
+    throw new Error(message);
+  }
+}
+
 export const SmartMoneyPage: React.FC = () => {
   const { session, user } = useAuth();
   const [investors, setInvestors] = useState<any[]>([]);
   const [portfolios, setPortfolios] = useState<any[]>([]);
   const [newName, setNewName] = useState('');
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState('');
+  const accessToken = session?.access_token;
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     if (!user) return;
     let { data: invData } = await supabase.from('investor_profiles').select('*').eq('user_id', user.id);
 
@@ -30,6 +58,10 @@ export const SmartMoneyPage: React.FC = () => {
     }
 
     setInvestors(invData);
+    const activeInvestor = invData.find(
+      (investor) => investor.sync_status === 'queued' || investor.sync_status === 'running'
+    );
+    setSyncingId(activeInvestor?.id || null);
 
     const { data: portData } = await supabase
       .from('investor_portfolios')
@@ -37,11 +69,88 @@ export const SmartMoneyPage: React.FC = () => {
       .eq('user_id', user.id)
       .order('holding_pct', { ascending: false });
     setPortfolios(portData || []);
-  };
+  }, [user]);
 
   useEffect(() => {
     loadData();
-  }, [user]);
+  }, [loadData]);
+
+  useEffect(() => {
+    if (!syncingId || !accessToken) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let workerTriggered = false;
+
+    const pollSyncStatus = async () => {
+      try {
+        const response = await fetch('/api/smart-money-status', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ investor_id: syncingId }),
+        });
+        const payload: unknown = await response.json();
+        if (!response.ok) {
+          const message = isRecord(payload) && typeof payload.error === 'string'
+            ? payload.error
+            : 'Could not check filing sync status.';
+          throw new Error(message);
+        }
+        if (cancelled || !isRecord(payload) || !isRecord(payload.investor)) return;
+
+        const investor = payload.investor;
+        if (investor.sync_status === 'completed') {
+          setSyncNotice(
+            `${typeof investor.investor_name === 'string' ? investor.investor_name : 'Investor'} filing synced` +
+            `${typeof investor.sync_quarter_label === 'string' ? ` for ${investor.sync_quarter_label}` : ''}` +
+            ` (${Number(investor.sync_holdings_count) || 0} holdings).`
+          );
+          await loadData();
+          return;
+        }
+        if (investor.sync_status === 'failed') {
+          setSyncNotice(
+            typeof investor.sync_error === 'string' ? investor.sync_error : 'Filing sync failed.'
+          );
+          setSyncingId(null);
+          return;
+        }
+
+        if (investor.sync_status === 'queued') {
+          setSyncNotice('Filing sync queued...');
+          if (!workerTriggered) {
+            workerTriggered = true;
+            try {
+              await triggerSmartMoneyWorker(syncingId, accessToken);
+            } catch (error: unknown) {
+              if (!cancelled) {
+                setSyncNotice(error instanceof Error ? error.message : 'Could not start the filing sync.');
+                setSyncingId(null);
+              }
+              return;
+            }
+          }
+        } else {
+          setSyncNotice('Fetching and verifying the latest quarterly filing in the background...');
+        }
+
+        timer = setTimeout(pollSyncStatus, 2500);
+      } catch (error: unknown) {
+        if (!cancelled) {
+          setSyncNotice(error instanceof Error ? error.message : 'Could not check filing sync status.');
+          timer = setTimeout(pollSyncStatus, 5000);
+        }
+      }
+    };
+
+    pollSyncStatus();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [syncingId, accessToken, loadData]);
 
   const handleAddInvestor = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,28 +161,65 @@ export const SmartMoneyPage: React.FC = () => {
   };
 
   const handleSyncInvestor = async (inv: any) => {
-    if (!session) return;
-    setSyncingId(inv.id);
+    if (!accessToken) return;
+    setSyncNotice('');
     try {
       const res = await fetch('/api/smart-money', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
+          Authorization: `Bearer ${accessToken}`,
         },
-        body: JSON.stringify({ investor_id: inv.id, investor_name: inv.investor_name }),
+        body: JSON.stringify({ investor_id: inv.id }),
       });
-      const data = await res.json();
-      if (!res.ok) alert(data.error);
-      else await loadData();
-    } finally {
+      const data: unknown = await res.json();
+      if (!res.ok) {
+        const message = isRecord(data) && typeof data.error === 'string'
+          ? data.error
+          : 'Could not queue filing sync.';
+        throw new Error(message);
+      }
+      if (!isRecord(data) || typeof data.investor_id !== 'string') {
+        throw new Error('Filing sync service returned an invalid response.');
+      }
+      setSyncingId(data.investor_id);
+      setSyncNotice(`Queued filing sync for ${inv.investor_name}...`);
+    } catch (error: unknown) {
+      setSyncNotice(error instanceof Error ? error.message : 'Could not start the filing sync.');
       setSyncingId(null);
     }
   };
 
-  // Identify stocks held by 2+ tracked superstar investors
+  const recentPortfolios = [...portfolios].sort((left, right) => {
+    const leftDate = new Date(left.disclosed_at || left.created_at || 0).getTime();
+    const rightDate = new Date(right.disclosed_at || right.created_at || 0).getTime();
+    return rightDate - leftDate;
+  });
+  const latestQuarterByInvestor = new Map<string, string>();
+  for (const investor of investors) {
+    if (typeof investor.sync_quarter_label === 'string' && investor.sync_quarter_label.trim()) {
+      latestQuarterByInvestor.set(investor.id, investor.sync_quarter_label);
+    }
+  }
+  for (const portfolio of recentPortfolios) {
+    if (!latestQuarterByInvestor.has(portfolio.investor_id) && typeof portfolio.quarter_label === 'string') {
+      latestQuarterByInvestor.set(portfolio.investor_id, portfolio.quarter_label);
+    }
+  }
+
+  const latestPortfolioByInvestorSymbol = new Map<string, any>();
+  for (const portfolio of recentPortfolios) {
+    if (portfolio.quarter_label !== latestQuarterByInvestor.get(portfolio.investor_id)) continue;
+    const key = `${portfolio.investor_id}:${portfolio.symbol}`;
+    if (!latestPortfolioByInvestorSymbol.has(key)) {
+      latestPortfolioByInvestorSymbol.set(key, portfolio);
+    }
+  }
+  const latestPortfolios = [...latestPortfolioByInvestorSymbol.values()];
+
+  // Identify stocks held by 2+ tracked superstar investors in their latest filings.
   const symbolCounts: Record<string, string[]> = {};
-  for (const p of portfolios) {
+  for (const p of latestPortfolios) {
     const name = p.investor_profiles?.investor_name;
     if (name) {
       symbolCounts[p.symbol] = Array.from(new Set([...(symbolCounts[p.symbol] || []), name]));
@@ -89,6 +235,8 @@ export const SmartMoneyPage: React.FC = () => {
           Tracks quarterly exchange shareholding disclosures (&gt;1% stake). Disclosures are historical quarterly filings, not live trades.
         </p>
       </div>
+
+      {syncNotice && <p className="text-xs text-slate-400" role="status">{syncNotice}</p>}
 
       <form onSubmit={handleAddInvestor} className="flex gap-2 max-w-md">
         <input
@@ -117,7 +265,9 @@ export const SmartMoneyPage: React.FC = () => {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {investors.map((inv) => {
-          const invHoldings = portfolios.filter((p) => p.investor_id === inv.id);
+          const invHoldings = latestPortfolios
+            .filter((p) => p.investor_id === inv.id)
+            .sort((left, right) => Number(right.holding_pct) - Number(left.holding_pct));
           return (
             <div key={inv.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
               <div className="flex items-center justify-between">
@@ -127,13 +277,19 @@ export const SmartMoneyPage: React.FC = () => {
                 </div>
                 <button
                   onClick={() => handleSyncInvestor(inv)}
-                  disabled={syncingId === inv.id}
+                  disabled={Boolean(syncingId)}
                   className="text-emerald-400 hover:underline inline-flex items-center gap-1"
                 >
                   <RefreshCw className={`w-3 h-3 ${syncingId === inv.id ? 'animate-spin' : ''}`} />
-                  Sync Filing
+                  {syncingId === inv.id ? 'Syncing...' : 'Sync Filing'}
                 </button>
               </div>
+
+              {invHoldings.length > 0 && (
+                <p className="text-[11px] text-slate-500">
+                  Latest filing: {latestQuarterByInvestor.get(inv.id) || invHoldings[0].quarter_label}
+                </p>
+              )}
 
               {invHoldings.length === 0 ? (
                 <p className="text-slate-500">Click &ldquo;Sync Filing&rdquo; to fetch latest quarterly disclosures.</p>

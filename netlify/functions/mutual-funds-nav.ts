@@ -1,5 +1,5 @@
 import type { Handler } from '@netlify/functions';
-import { verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
+import { getErrorStatusCode, verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
 
 export const handler: Handler = async (event) => {
   if (event.httpMethod !== 'POST') {
@@ -55,7 +55,10 @@ export const handler: Handler = async (event) => {
     }
 
     return { statusCode: 200, body: JSON.stringify({ updated }) };
-  } catch (err: any) {
-    return { statusCode: 500, body: JSON.stringify({ error: err.message }) };
+  } catch (err: unknown) {
+    return {
+      statusCode: getErrorStatusCode(err),
+      body: JSON.stringify({ error: err instanceof Error ? err.message : 'Unexpected server error.' }),
+    };
   }
 };

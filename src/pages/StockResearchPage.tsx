@@ -1,20 +1,44 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Search, Sparkles, ExternalLink, ShieldAlert, CheckCircle2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../hooks/useAuth';
 import { formatINR } from '../lib/portfolioMath';
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+async function triggerResearchWorker(jobId: string, accessToken: string): Promise<void> {
+  const response = await fetch('/api/ai-research-worker', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ job_id: jobId }),
+  });
+  if (!response.ok) {
+    const payload: unknown = await response.json();
+    const message = isRecord(payload) && typeof payload.error === 'string'
+      ? payload.error
+      : 'Could not start the AI Research background worker.';
+    throw new Error(message);
+  }
+}
+
 export const StockResearchPage: React.FC = () => {
   const { session, user } = useAuth();
+  const accessToken = session?.access_token;
   const [symbol, setSymbol] = useState('');
   const [exchange, setExchange] = useState<'NSE' | 'BSE'>('NSE');
   const [companyName, setCompanyName] = useState('');
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [researchStatus, setResearchStatus] = useState('');
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [activeReport, setActiveReport] = useState<{ research: any; recommendation: any } | null>(null);
   const [pastReports, setPastReports] = useState<any[]>([]);
 
-  const loadHistory = async () => {
+  const loadHistory = useCallback(async () => {
     if (!user) return;
     const { data } = await supabase
       .from('stock_recommendations')
@@ -26,17 +50,144 @@ export const StockResearchPage: React.FC = () => {
     if (data && data.length > 0 && !activeReport) {
       setActiveReport({ recommendation: data[0], research: data[0].stock_research });
     }
-  };
+  }, [activeReport, user]);
 
   useEffect(() => {
-    loadHistory();
-  }, [user]);
+    void loadHistory();
+  }, [loadHistory]);
+
+  useEffect(() => {
+    if (!accessToken) return;
+    let cancelled = false;
+
+    const resumeResearch = async () => {
+      try {
+        const response = await fetch('/api/ai-research-status', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({}),
+        });
+        const payload: unknown = await response.json();
+        if (!response.ok) {
+          const message = isRecord(payload) && typeof payload.error === 'string'
+            ? payload.error
+            : 'Could not check for active research.';
+          throw new Error(message);
+        }
+        if (
+          cancelled ||
+          !isRecord(payload) ||
+          !isRecord(payload.job) ||
+          typeof payload.job.id !== 'string' ||
+          (payload.job.status !== 'queued' && payload.job.status !== 'running')
+        ) {
+          return;
+        }
+
+        setActiveJobId(payload.job.id);
+        setAnalyzing(true);
+        setResearchStatus(`Resuming research for ${payload.job.exchange}:${payload.job.symbol}...`);
+        if (payload.job.status === 'queued') {
+          await triggerResearchWorker(payload.job.id, accessToken);
+        }
+      } catch (requestError: unknown) {
+        if (!cancelled) {
+          setError(requestError instanceof Error ? requestError.message : 'Could not resume AI Research.');
+        }
+      }
+    };
+
+    void resumeResearch();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (!activeJobId || !accessToken) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const pollResearchStatus = async () => {
+      try {
+        const response = await fetch('/api/ai-research-status', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ job_id: activeJobId }),
+        });
+        const payload: unknown = await response.json();
+        if (!response.ok) {
+          const message = isRecord(payload) && typeof payload.error === 'string'
+            ? payload.error
+            : 'Could not check AI Research status.';
+          throw new Error(message);
+        }
+        if (cancelled || !isRecord(payload) || !isRecord(payload.job)) return;
+
+        const job = payload.job;
+        if (job.status === 'completed') {
+          if (
+            isRecord(payload.report) &&
+            isRecord(payload.report.research) &&
+            isRecord(payload.report.recommendation)
+          ) {
+            setActiveReport({
+              research: payload.report.research,
+              recommendation: payload.report.recommendation,
+            });
+            setResearchStatus('AI research report is ready.');
+            setError(null);
+            void loadHistory();
+          } else {
+            setError('The completed research report could not be loaded.');
+          }
+          setAnalyzing(false);
+          setActiveJobId(null);
+          return;
+        }
+        if (job.status === 'failed') {
+          setError(typeof job.error === 'string' ? job.error : 'AI Research failed.');
+          setResearchStatus('');
+          setAnalyzing(false);
+          setActiveJobId(null);
+          return;
+        }
+
+        setResearchStatus(
+          job.status === 'queued'
+            ? `Research for ${job.exchange}:${job.symbol} is queued...`
+            : `Research for ${job.exchange}:${job.symbol} is running in the background.`
+        );
+        timer = setTimeout(pollResearchStatus, 2500);
+      } catch (requestError: unknown) {
+        if (!cancelled) {
+          setResearchStatus(
+            `Could not check research status: ${requestError instanceof Error ? requestError.message : 'Request failed.'}`
+          );
+          timer = setTimeout(pollResearchStatus, 5000);
+        }
+      }
+    };
+
+    void pollResearchStatus();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [activeJobId, accessToken, loadHistory]);
 
   const runResearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!session || !symbol.trim()) return;
     setAnalyzing(true);
     setError(null);
+    setResearchStatus('Queueing AI stock research...');
 
     try {
       const res = await fetch('/api/ai-research', {
@@ -47,14 +198,39 @@ export const StockResearchPage: React.FC = () => {
         },
         body: JSON.stringify({ symbol, exchange, company_name: companyName }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Research request failed');
-      setActiveReport(data);
-      await loadHistory();
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
+      const payload: unknown = await res.json();
+      if (!res.ok) {
+        if (isRecord(payload) && typeof payload.active_job_id === 'string') {
+          setActiveJobId(payload.active_job_id);
+          setResearchStatus('Another research job is running. Resuming its status...');
+          if (payload.status === 'queued') {
+            void triggerResearchWorker(payload.active_job_id, session.access_token).catch((workerError: unknown) => {
+              setResearchStatus(
+                workerError instanceof Error ? workerError.message : 'Could not start the background research worker.'
+              );
+            });
+          }
+          return;
+        }
+        const message = isRecord(payload) && typeof payload.error === 'string'
+          ? payload.error
+          : 'Research request failed.';
+        throw new Error(message);
+      }
+      if (!isRecord(payload) || typeof payload.job_id !== 'string') {
+        throw new Error('Research service returned an invalid job response.');
+      }
+      setActiveJobId(payload.job_id);
+      setResearchStatus('Research queued. It will continue in the background.');
+      void triggerResearchWorker(payload.job_id, session.access_token).catch((workerError: unknown) => {
+        setResearchStatus(
+          workerError instanceof Error ? workerError.message : 'Could not start the background research worker.'
+        );
+      });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Research request failed.');
       setAnalyzing(false);
+      setResearchStatus('');
     }
   };
 
@@ -101,6 +277,10 @@ export const StockResearchPage: React.FC = () => {
           {analyzing ? 'Researching Filings & News...' : 'Generate AI Research Report'}
         </button>
       </form>
+
+      {researchStatus && (
+        <p className="text-xs text-slate-400" role="status">{researchStatus}</p>
+      )}
 
       {error && (
         <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">

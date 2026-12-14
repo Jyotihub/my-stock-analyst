@@ -26,6 +26,27 @@ export interface NormalizedMarketQuote {
   is_realtime: boolean;
 }
 
+const PROVIDER_REQUEST_TIMEOUT_MS = 8_000;
+
+async function fetchProviderResponse(
+  url: string,
+  init: RequestInit,
+  providerName: string
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PROVIDER_REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error: unknown) {
+    if (controller.signal.aborted) {
+      throw new Error(`${providerName} request timed out after ${PROVIDER_REQUEST_TIMEOUT_MS / 1000} seconds.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function classifyMarketCap(mcapCr: number | null): 'Large Cap' | 'Mid Cap' | 'Small Cap' | 'Micro Cap' {
   if (!mcapCr || mcapCr <= 0) return 'Mid Cap';
   if (mcapCr >= 50000) return 'Large Cap';
@@ -45,8 +66,16 @@ async function fetchFromEODHD(symbol: string, exchange: 'NSE' | 'BSE'): Promise<
   const ticker = `${symbol.toUpperCase()}.${suffix}`;
 
   const [quoteRes, fundRes] = await Promise.all([
-    fetch(`https://eodhd.com/api/real-time/${encodeURIComponent(ticker)}?api_token=${apiKey}&fmt=json`),
-    fetch(`https://eodhd.com/api/fundamentals/${encodeURIComponent(ticker)}?api_token=${apiKey}&fmt=json`),
+    fetchProviderResponse(
+      `https://eodhd.com/api/real-time/${encodeURIComponent(ticker)}?api_token=${apiKey}&fmt=json`,
+      {},
+      'EODHD quote'
+    ),
+    fetchProviderResponse(
+      `https://eodhd.com/api/fundamentals/${encodeURIComponent(ticker)}?api_token=${apiKey}&fmt=json`,
+      {},
+      'EODHD fundamentals'
+    ),
   ]);
 
   if (!quoteRes.ok) {
@@ -99,9 +128,11 @@ async function fetchFromIndianAPI(symbol: string, exchange: 'NSE' | 'BSE'): Prom
     throw new Error('PROVIDER_NOT_CONFIGURED: INDIANAPI_KEY is missing in environment variables.');
   }
 
-  const res = await fetch(`https://stock.indianapi.in/stock?name=${encodeURIComponent(symbol)}`, {
-    headers: { 'X-Api-Key': apiKey },
-  });
+  const res = await fetchProviderResponse(
+    `https://stock.indianapi.in/stock?name=${encodeURIComponent(symbol)}`,
+    { headers: { 'X-Api-Key': apiKey } },
+    'IndianAPI'
+  );
 
   if (!res.ok) {
     throw new Error(`IndianAPI error (${res.status}) for ${symbol}`);
@@ -148,12 +179,29 @@ async function fetchFromIndianAPI(symbol: string, exchange: 'NSE' | 'BSE'): Prom
 export async function fetchStockFromConfiguredProvider(
   symbol: string,
   exchange: 'NSE' | 'BSE',
-  preferredProvider?: string
+  preferredProvider?: string,
+  fallbackProvider?: string | null
 ): Promise<NormalizedMarketQuote> {
   const provider = (preferredProvider || process.env.MARKET_DATA_PROVIDER || 'eodhd').toLowerCase();
+  const fallback = fallbackProvider?.toLowerCase();
 
-  if (provider === 'indianapi') {
-    return fetchFromIndianAPI(symbol, exchange);
+  const fetchFromProvider = (providerName: string) => {
+    if (providerName === 'indianapi') return fetchFromIndianAPI(symbol, exchange);
+    if (providerName === 'eodhd') return fetchFromEODHD(symbol, exchange);
+    throw new Error(`Unsupported market data provider: ${providerName}`);
+  };
+
+  try {
+    return await fetchFromProvider(provider);
+  } catch (primaryError) {
+    if (!fallback || fallback === provider) throw primaryError;
+
+    try {
+      return await fetchFromProvider(fallback);
+    } catch (fallbackError) {
+      const primaryMessage = primaryError instanceof Error ? primaryError.message : 'Unknown provider error';
+      const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : 'Unknown provider error';
+      throw new Error(`Primary provider failed: ${primaryMessage}. Fallback provider failed: ${fallbackMessage}`);
+    }
   }
-  return fetchFromEODHD(symbol, exchange);
 }

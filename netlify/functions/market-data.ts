@@ -1,7 +1,29 @@
 import type { Handler } from '@netlify/functions';
-import { verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
+import { getErrorStatusCode, verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
 import { checkRateLimit } from './_shared/rateLimiter';
 import { fetchStockFromConfiguredProvider } from './_shared/marketProviders';
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  mapper: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const currentIndex = nextIndex++;
+      if (currentIndex >= items.length) return;
+      results[currentIndex] = await mapper(items[currentIndex]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export const handler: Handler = async (event) => {
   if (event.httpMethod !== 'POST') {
@@ -15,8 +37,13 @@ export const handler: Handler = async (event) => {
       return { statusCode: 429, body: JSON.stringify({ error: 'Rate limit exceeded. Please wait a minute.' }) };
     }
 
-    const body = JSON.parse(event.body || '{}');
-    const items: Array<{ symbol: string; exchange: 'NSE' | 'BSE' }> = body.items || [];
+    let body: unknown;
+    try {
+      body = JSON.parse(event.body || '{}');
+    } catch {
+      return { statusCode: 400, body: JSON.stringify({ error: 'Request body must be valid JSON.' }) };
+    }
+    const items = isRecord(body) && Array.isArray(body.items) ? body.items : [];
 
     if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
       return {
@@ -25,80 +52,90 @@ export const handler: Handler = async (event) => {
       };
     }
 
-    const { data: settings } = await supabaseAdmin
+    const { data: settings, error: settingsError } = await supabaseAdmin
       .from('user_settings')
-      .select('primary_market_provider')
+      .select('primary_market_provider, fallback_market_provider')
       .eq('user_id', user.id)
       .single();
+    if (settingsError) throw settingsError;
 
-    const results = [];
-    const errors = [];
-
-    for (const item of items) {
-      const cleanSymbol = String(item.symbol || '').trim().toUpperCase();
-      const cleanExchange = item.exchange === 'BSE' ? 'BSE' : 'NSE';
-
+    const outcomes = await mapWithConcurrency(items, 8, async (item) => {
+      const cleanSymbol = isRecord(item) && typeof item.symbol === 'string'
+        ? item.symbol.trim().toUpperCase()
+        : '';
+      const cleanExchange = isRecord(item) && item.exchange === 'BSE' ? 'BSE' : 'NSE';
       if (!/^[A-Z0-9&-]{1,25}$/.test(cleanSymbol)) {
-        errors.push({ symbol: cleanSymbol, error: 'Invalid ticker symbol format' });
-        continue;
+        return { error: { symbol: cleanSymbol, exchange: cleanExchange, error: 'Invalid ticker symbol format' } };
       }
 
       try {
         const quote = await fetchStockFromConfiguredProvider(
           cleanSymbol,
           cleanExchange,
-          settings?.primary_market_provider
+          settings?.primary_market_provider,
+          settings?.fallback_market_provider
         );
 
-        // Upsert into stock_prices cache
-        await supabaseAdmin.from('stock_prices').upsert(
-          {
-            symbol: quote.symbol,
-            exchange: quote.exchange,
-            company_name: quote.company_name,
-            sector: quote.sector,
-            market_cap_category: quote.market_cap_category,
-            cmp: quote.cmp,
-            prev_close: quote.prev_close,
-            day_high: quote.day_high,
-            day_low: quote.day_low,
-            week_52_high: quote.week_52_high,
-            week_52_low: quote.week_52_low,
-            volume: quote.volume,
-            market_cap_cr: quote.market_cap_cr,
-            data_source: quote.data_source,
-            is_realtime: quote.is_realtime,
-            fetched_at: new Date().toISOString(),
+        const fetchedAt = new Date().toISOString();
+        const [priceWrite, fundamentalsWrite] = await Promise.all([
+          supabaseAdmin.from('stock_prices').upsert(
+            {
+              symbol: quote.symbol,
+              exchange: quote.exchange,
+              company_name: quote.company_name,
+              sector: quote.sector,
+              market_cap_category: quote.market_cap_category,
+              cmp: quote.cmp,
+              prev_close: quote.prev_close,
+              day_high: quote.day_high,
+              day_low: quote.day_low,
+              week_52_high: quote.week_52_high,
+              week_52_low: quote.week_52_low,
+              volume: quote.volume,
+              market_cap_cr: quote.market_cap_cr,
+              data_source: quote.data_source,
+              is_realtime: quote.is_realtime,
+              fetched_at: fetchedAt,
+            },
+            { onConflict: 'symbol,exchange' }
+          ),
+          supabaseAdmin.from('stock_fundamentals').upsert(
+            {
+              symbol: quote.symbol,
+              exchange: quote.exchange,
+              pe_ratio: quote.pe_ratio,
+              pb_ratio: quote.pb_ratio,
+              roe_pct: quote.roe_pct,
+              roce_pct: quote.roce_pct,
+              eps: quote.eps,
+              debt_to_equity: quote.debt_to_equity,
+              revenue_growth_3y_pct: quote.revenue_growth_3y_pct,
+              profit_growth_3y_pct: quote.profit_growth_3y_pct,
+              promoter_holding_pct: quote.promoter_holding_pct,
+              promoter_pledge_pct: quote.promoter_pledge_pct,
+              data_source: quote.data_source,
+              updated_at: fetchedAt,
+            },
+            { onConflict: 'symbol,exchange' }
+          ),
+        ]);
+        if (priceWrite.error) throw priceWrite.error;
+        if (fundamentalsWrite.error) throw fundamentalsWrite.error;
+
+        return { quote };
+      } catch (error: unknown) {
+        return {
+          error: {
+            symbol: cleanSymbol,
+            exchange: cleanExchange,
+            error: error instanceof Error ? error.message : 'Market data request failed.',
           },
-          { onConflict: 'symbol,exchange' }
-        );
-
-        // Upsert into stock_fundamentals cache
-        await supabaseAdmin.from('stock_fundamentals').upsert(
-          {
-            symbol: quote.symbol,
-            exchange: quote.exchange,
-            pe_ratio: quote.pe_ratio,
-            pb_ratio: quote.pb_ratio,
-            roe_pct: quote.roe_pct,
-            roce_pct: quote.roce_pct,
-            eps: quote.eps,
-            debt_to_equity: quote.debt_to_equity,
-            revenue_growth_3y_pct: quote.revenue_growth_3y_pct,
-            profit_growth_3y_pct: quote.profit_growth_3y_pct,
-            promoter_holding_pct: quote.promoter_holding_pct,
-            promoter_pledge_pct: quote.promoter_pledge_pct,
-            data_source: quote.data_source,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'symbol,exchange' }
-        );
-
-        results.push(quote);
-      } catch (err: any) {
-        errors.push({ symbol: cleanSymbol, exchange: cleanExchange, error: err.message });
+        };
       }
-    }
+    });
+
+    const results = outcomes.flatMap((outcome) => outcome.quote ? [outcome.quote] : []);
+    const errors = outcomes.flatMap((outcome) => outcome.error ? [outcome.error] : []);
 
     return {
       statusCode: 200,
@@ -108,11 +145,10 @@ export const handler: Handler = async (event) => {
         errors,
       }),
     };
-  } catch (err: any) {
-    const status = err.message.startsWith('UNAUTHORIZED') ? 401 : err.message.startsWith('FORBIDDEN') ? 403 : 500;
+  } catch (err: unknown) {
     return {
-      statusCode: status,
-      body: JSON.stringify({ error: err.message }),
+      statusCode: getErrorStatusCode(err),
+      body: JSON.stringify({ error: err instanceof Error ? err.message : 'Unexpected server error.' }),
     };
   }
 };

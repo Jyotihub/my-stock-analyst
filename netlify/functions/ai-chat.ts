@@ -1,5 +1,6 @@
 import type { Handler } from '@netlify/functions';
-import { verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
+import { getErrorStatusCode, verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
+import { requestGeminiChatCompletion } from './_shared/geminiChat';
 import { checkRateLimit } from './_shared/rateLimiter';
 
 export const handler: Handler = async (event) => {
@@ -51,25 +52,21 @@ Guidelines:
 - Never advise buying a stock solely because its price dropped—emphasize business fundamentals and staggered tranches.
 - Never execute or claim to execute live orders.`;
 
-    const aiRes = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
-      body: JSON.stringify({
-        model: process.env.OPENAI_MODEL || 'gpt-4o',
-        temperature: 0.3,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          ...history.slice(-8),
-          { role: 'user', content: String(message || '') },
-        ],
-      }),
+    const reply = await requestGeminiChatCompletion({
+      apiKey: openAiKey,
+      temperature: 0.3,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        ...history.slice(-8),
+        { role: 'user', content: String(message || '') },
+      ],
     });
 
-    const aiData = await aiRes.json();
-    const reply = aiData.choices?.[0]?.message?.content || 'Unable to generate response.';
-
     return { statusCode: 200, body: JSON.stringify({ reply }) };
-  } catch (err: any) {
-    return { statusCode: 500, body: JSON.stringify({ error: err.message }) };
+  } catch (err: unknown) {
+    return {
+      statusCode: getErrorStatusCode(err),
+      body: JSON.stringify({ error: err instanceof Error ? err.message : 'Unexpected server error.' }),
+    };
   }
 };

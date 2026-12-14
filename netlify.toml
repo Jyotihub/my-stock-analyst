@@ -9,6 +9,18 @@
 [functions]
   node_bundler = "esbuild"
 
+[functions."multibagger-scan-worker"]
+  background = true
+
+[functions."smart-money-worker"]
+  background = true
+
+[functions."market-news-worker"]
+  background = true
+
+[functions."ai-research-worker"]
+  background = true
+
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/:splat"
@@ -25,4 +37,4 @@
     X-Frame-Options = "DENY"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
-    Content-Security-Policy = "default-src 'self'; connect-src 'self' https://*.supabase.co; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;"
+    Content-Security-Policy = "default-src 'self'; connect-src 'self' https://*.supabase.co; script-src 'self' 'sha256-Z2/iFzh9VMlVkEOar1f/oSHWwQk3ve1qk/C2WdsC4Xk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:;"

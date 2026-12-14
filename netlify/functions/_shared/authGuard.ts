@@ -9,6 +9,14 @@ export const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
 
+export function getErrorStatusCode(error: unknown): number {
+  if (!(error instanceof Error)) return 500;
+  if (error.message.startsWith('UNAUTHORIZED')) return 401;
+  if (error.message.startsWith('FORBIDDEN')) return 403;
+  if (error.message.startsWith('UPSTREAM:')) return 502;
+  return 500;
+}
+
 export async function verifyAuthorizedUser(event: HandlerEvent) {
   const authHeader = event.headers.authorization || event.headers.Authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {

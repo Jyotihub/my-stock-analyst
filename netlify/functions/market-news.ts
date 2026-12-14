@@ -1,7 +1,20 @@
 import type { Handler } from '@netlify/functions';
-import { createHash } from 'crypto';
-import { verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
+import { getErrorStatusCode, verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
 import { checkRateLimit } from './_shared/rateLimiter';
+
+const isUuid = (value: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+
+async function findActiveJob(userId: string) {
+  const { data, error } = await supabaseAdmin
+    .from('market_news_refresh_jobs')
+    .select('id, status, created_at')
+    .eq('user_id', userId)
+    .in('status', ['queued', 'running'])
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
 
 export const handler: Handler = async (event) => {
   if (event.httpMethod !== 'POST') {
@@ -10,86 +23,44 @@ export const handler: Handler = async (event) => {
 
   try {
     const user = await verifyAuthorizedUser(event);
-    if (!checkRateLimit(`news:${user.id}`, 10, 60_000)) {
+    if (!checkRateLimit(`news-start:${user.id}`, 10, 60_000)) {
       return { statusCode: 429, body: JSON.stringify({ error: 'Rate limit exceeded.' }) };
     }
 
-    const openAiKey = process.env.OPENAI_API_KEY;
-    const tavilyKey = process.env.TAVILY_API_KEY;
-    if (!openAiKey || !tavilyKey) {
-      return {
-        statusCode: 503,
-        body: JSON.stringify({ error: 'API_NOT_CONFIGURED: Configure OPENAI_API_KEY and TAVILY_API_KEY.' }),
-      };
+    let requestBody: unknown;
+    try {
+      requestBody = JSON.parse(event.body || '{}');
+    } catch {
+      return { statusCode: 400, body: JSON.stringify({ error: 'Request body must be valid JSON.' }) };
+    }
+    if (typeof requestBody !== 'object' || requestBody === null || Array.isArray(requestBody)) {
+      return { statusCode: 400, body: JSON.stringify({ error: 'Request body must be a JSON object.' }) };
     }
 
-    const [{ data: holdings }, { data: watchlist }] = await Promise.all([
-      supabaseAdmin.from('portfolio_holdings').select('symbol').eq('user_id', user.id).eq('status', 'ACTIVE'),
-      supabaseAdmin.from('watchlists').select('symbol').eq('user_id', user.id),
-    ]);
-
-    const symbols = Array.from(
-      new Set([...(holdings || []).map((h) => h.symbol), ...(watchlist || []).map((w) => w.symbol)])
-    ).slice(0, 12);
-
-    const query =
-      symbols.length > 0
-        ? `India stock market NSE BSE SEBI RBI news ${symbols.join(' ')} latest announcements 2026`
-        : 'India stock market NSE BSE SEBI RBI policy corporate earnings news 2026';
-
-    const tavilyRes = await fetch('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: tavilyKey, query, search_depth: 'advanced', max_results: 10 }),
-    });
-    const tavilyData = tavilyRes.ok ? await tavilyRes.json() : { results: [] };
-
-    const prompt = `Analyze these Indian equity market news items for a retail investor holding: ${symbols.join(', ') || 'General Indian Equities'}.
-Raw results: ${JSON.stringify(tavilyData.results || [])}
-
-Return ONLY JSON: { "items": [ { "symbol": "TICKER or null", "category": "Corporate Earnings | Regulatory/SEBI | Macro/RBI | Order Book | General Market", "headline": "string", "summary": "string", "stock_impact_explanation": "string", "sentiment": "Very Positive | Positive | Neutral | Negative | Very Negative", "is_verified_filing": boolean, "reliability_label": "Official Exchange / Verified Media | Unverified Market Speculation", "source_name": "string", "source_url": "string" } ] }`;
-
-    const aiRes = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
-      body: JSON.stringify({
-        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-        response_format: { type: 'json_object' },
-        temperature: 0.15,
-        messages: [{ role: 'user', content: prompt }],
-      }),
-    });
-
-    const aiData = await aiRes.json();
-    const parsed = JSON.parse(aiData.choices[0].message.content);
-
-    const newsRows = (parsed.items || []).map((item: any) => {
-      const hash = createHash('sha256')
-        .update(`${item.headline}|${item.source_url}`)
-        .digest('hex');
-      return {
-        user_id: user.id,
-        symbol: item.symbol ? String(item.symbol).toUpperCase() : null,
-        category: item.category || 'General Market',
-        headline: item.headline,
-        summary: item.summary,
-        stock_impact_explanation: item.stock_impact_explanation,
-        sentiment: item.sentiment || 'Neutral',
-        is_verified_filing: Boolean(item.is_verified_filing),
-        reliability_label: item.reliability_label || 'Verified Source',
-        source_name: item.source_name || 'Web Source',
-        source_url: item.source_url,
-        published_at: new Date().toISOString(),
-        content_hash: hash,
-      };
-    });
-
-    if (newsRows.length > 0) {
-      await supabaseAdmin.from('market_news').upsert(newsRows, { onConflict: 'user_id,content_hash' });
+    const activeJob = await findActiveJob(user.id);
+    if (activeJob) {
+      return { statusCode: 202, body: JSON.stringify({ job_id: activeJob.id, status: activeJob.status }) };
     }
 
-    return { statusCode: 200, body: JSON.stringify({ count: newsRows.length }) };
-  } catch (err: any) {
-    return { statusCode: 500, body: JSON.stringify({ error: err.message }) };
+    const { data: job, error: insertError } = await supabaseAdmin
+      .from('market_news_refresh_jobs')
+      .insert({ user_id: user.id, status: 'queued' })
+      .select('id, status, created_at')
+      .single();
+
+    if (insertError?.code === '23505') {
+      const racedJob = await findActiveJob(user.id);
+      if (racedJob) {
+        return { statusCode: 202, body: JSON.stringify({ job_id: racedJob.id, status: racedJob.status }) };
+      }
+    }
+    if (insertError) throw insertError;
+
+    return { statusCode: 202, body: JSON.stringify({ job_id: job.id, status: job.status }) };
+  } catch (err: unknown) {
+    return {
+      statusCode: getErrorStatusCode(err),
+      body: JSON.stringify({ error: err instanceof Error ? err.message : 'Unexpected server error.' }),
+    };
   }
 };

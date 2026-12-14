@@ -1,6 +1,12 @@
 import type { Handler } from '@netlify/functions';
-import { verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
+import { getErrorStatusCode, verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
 import { checkRateLimit } from './_shared/rateLimiter';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isUuid = (value: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
 export const handler: Handler = async (event) => {
   if (event.httpMethod !== 'POST') {
@@ -9,82 +15,108 @@ export const handler: Handler = async (event) => {
 
   try {
     const user = await verifyAuthorizedUser(event);
-    if (!checkRateLimit(`smart-money:${user.id}`, 8, 60_000)) {
+    if (!checkRateLimit(`smart-money-start:${user.id}`, 8, 60_000)) {
       return { statusCode: 429, body: JSON.stringify({ error: 'Rate limit exceeded.' }) };
     }
 
-    const openAiKey = process.env.OPENAI_API_KEY;
-    const tavilyKey = process.env.TAVILY_API_KEY;
-    if (!openAiKey || !tavilyKey) {
+    let requestBody: unknown;
+    try {
+      requestBody = JSON.parse(event.body || '{}');
+    } catch {
+      return { statusCode: 400, body: JSON.stringify({ error: 'Request body must be valid JSON.' }) };
+    }
+    if (!isRecord(requestBody) || typeof requestBody.investor_id !== 'string' || !isUuid(requestBody.investor_id)) {
+      return { statusCode: 400, body: JSON.stringify({ error: 'A valid investor_id is required.' }) };
+    }
+
+    const { data: investor, error: investorError } = await supabaseAdmin
+      .from('investor_profiles')
+      .select('id, investor_name, sync_status')
+      .eq('id', requestBody.investor_id)
+      .eq('user_id', user.id)
+      .maybeSingle();
+    if (investorError) throw investorError;
+    if (!investor) {
+      return { statusCode: 404, body: JSON.stringify({ error: 'Tracked investor was not found.' }) };
+    }
+
+    const { data: activeSync, error: activeError } = await supabaseAdmin
+      .from('investor_profiles')
+      .select('id, investor_name')
+      .eq('user_id', user.id)
+      .in('sync_status', ['queued', 'running'])
+      .limit(1)
+      .maybeSingle();
+    if (activeError) throw activeError;
+    if (activeSync && activeSync.id !== investor.id) {
       return {
-        statusCode: 503,
-        body: JSON.stringify({
-          error: 'API_NOT_CONFIGURED: Configure OPENAI_API_KEY and TAVILY_API_KEY to fetch public quarterly disclosures.',
-        }),
+        statusCode: 409,
+        body: JSON.stringify({ error: `A filing sync is already running for ${activeSync.investor_name}.` }),
       };
     }
 
-    const { investor_id, investor_name } = JSON.parse(event.body || '{}');
-    if (!investor_id || !investor_name) {
-      return { statusCode: 400, body: JSON.stringify({ error: 'investor_id and investor_name required.' }) };
+    if (investor.sync_status === 'queued' || investor.sync_status === 'running') {
+      return {
+        statusCode: 202,
+        body: JSON.stringify({ investor_id: investor.id, status: investor.sync_status, already_running: true }),
+      };
     }
 
-    const searchRes = await fetch('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        api_key: tavilyKey,
-        query: `"${investor_name}" latest portfolio shareholding pattern NSE BSE quarterly filing 2026`,
-        search_depth: 'advanced',
-        max_results: 8,
-      }),
-    });
-    const searchData = searchRes.ok ? await searchRes.json() : { results: [] };
+    const now = new Date().toISOString();
+    const { data: updatedInvestor, error: updateError } = await supabaseAdmin
+      .from('investor_profiles')
+      .update({
+        sync_status: 'queued',
+        sync_error: null,
+        sync_quarter_label: null,
+        sync_holdings_count: null,
+        sync_started_at: null,
+        sync_completed_at: null,
+      })
+      .eq('id', investor.id)
+      .eq('user_id', user.id)
+      .select('id, sync_status')
+      .single();
 
-    const prompt = `Extract publicly disclosed quarterly shareholding (>1% stake) for prominent Indian investor "${investor_name}" from these search results:
-${JSON.stringify(searchData.results || [])}
-
-RULES:
-- Only include holdings supported by official quarterly shareholding disclosures in the sources.
-- Never fabricate percentages or infer live trades.
-- Return ONLY JSON: { "quarter_label": "e.g. Q2 FY27", "holdings": [ { "symbol": "NSE_TICKER", "company_name": "string", "holding_pct": number, "prev_quarter_pct": number | null, "change_status": "NEW_ENTRY | INCREASED | UNCHANGED | REDUCED | EXITED", "source_url": "string" } ] }`;
-
-    const aiRes = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
-      body: JSON.stringify({
-        model: process.env.OPENAI_MODEL || 'gpt-4o',
-        response_format: { type: 'json_object' },
-        temperature: 0.1,
-        messages: [{ role: 'user', content: prompt }],
-      }),
-    });
-
-    const aiPayload = await aiRes.json();
-    const parsed = JSON.parse(aiPayload.choices[0].message.content);
-    const quarter = parsed.quarter_label || 'Latest Disclosed Quarter';
-
-    const rows = (parsed.holdings || []).map((h: any) => ({
-      user_id: user.id,
-      investor_id,
-      symbol: String(h.symbol).toUpperCase(),
-      company_name: h.company_name,
-      quarter_label: quarter,
-      holding_pct: Number(h.holding_pct) || 0,
-      prev_quarter_pct: h.prev_quarter_pct !== null ? Number(h.prev_quarter_pct) : null,
-      change_status: h.change_status || 'UNCHANGED',
-      source_url: h.source_url || '',
-      disclosed_at: new Date().toISOString().slice(0, 10),
-    }));
-
-    if (rows.length > 0) {
-      await supabaseAdmin
-        .from('investor_portfolios')
-        .upsert(rows, { onConflict: 'investor_id,symbol,quarter_label' });
+    if (updateError?.code === '23505') {
+      const { data: activeInvestor, error: activeSyncError } = await supabaseAdmin
+        .from('investor_profiles')
+        .select('id, sync_status')
+        .eq('user_id', user.id)
+        .in('sync_status', ['queued', 'running'])
+        .limit(1)
+        .maybeSingle();
+      if (activeSyncError) throw activeSyncError;
+      if (activeInvestor && activeInvestor.id === investor.id) {
+        return {
+          statusCode: 202,
+          body: JSON.stringify({
+            investor_id: activeInvestor.id,
+            status: activeInvestor.sync_status,
+            already_running: true,
+          }),
+        };
+      }
+      return {
+        statusCode: 409,
+        body: JSON.stringify({ error: 'Another investor filing sync is already queued or running.' }),
+      };
     }
+    if (updateError) throw updateError;
 
-    return { statusCode: 200, body: JSON.stringify({ quarter_label: quarter, holdings: rows }) };
-  } catch (err: any) {
-    return { statusCode: 500, body: JSON.stringify({ error: err.message }) };
+    return {
+      statusCode: 202,
+      body: JSON.stringify({
+        investor_id: updatedInvestor.id,
+        status: updatedInvestor.sync_status,
+        already_running: false,
+        queued_at: now,
+      }),
+    };
+  } catch (error: unknown) {
+    return {
+      statusCode: getErrorStatusCode(error),
+      body: JSON.stringify({ error: error instanceof Error ? error.message : 'Unexpected server error.' }),
+    };
   }
 };
