@@ -15,7 +15,7 @@ export const handler: Handler = async (event) => {
 
   try {
     const user = await verifyAuthorizedUser(event);
-    if (!checkRateLimit(`smart-money-status:${user.id}`, 60, 60_000)) {
+    if (!await checkRateLimit(`smart-money-status:${user.id}`, 60, 60_000)) {
       return { statusCode: 429, body: JSON.stringify({ error: 'Too many status requests. Please wait.' }) };
     }
 

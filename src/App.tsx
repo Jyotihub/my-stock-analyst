@@ -97,6 +97,7 @@ const PortalShell: React.FC = () => {
     const pMap: Record<string, StockPrice> = {};
     let latestTs: string | null = null;
     for (const row of (pData as StockPrice[]) || []) {
+      if (!Number.isFinite(row.cmp) || row.cmp <= 0) continue;
       pMap[`${row.symbol}:${row.exchange}`] = row;
       if (!latestTs || row.fetched_at > latestTs) latestTs = row.fetched_at;
     }

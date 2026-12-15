@@ -2,6 +2,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export interface TavilySearchOptions {
+  signal?: AbortSignal;
   topic?: 'general' | 'news' | 'finance';
   timeRange?: 'day' | 'week' | 'month' | 'year';
   includePublishedDate?: boolean;
@@ -16,6 +17,7 @@ export async function searchTavily(
 ): Promise<unknown[]> {
   const response = await fetch('https://api.tavily.com/search', {
     method: 'POST',
+    signal: options.signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       api_key: apiKey,
@@ -38,9 +40,7 @@ export async function searchTavily(
   }
 
   if (!response.ok) {
-    const error = isRecord(payload) ? payload.error ?? payload.detail ?? payload.message : undefined;
-    const detail = typeof error === 'string' ? `: ${error}` : '';
-    throw new Error(`UPSTREAM: Tavily search failed (HTTP ${response.status})${detail}`);
+    throw new Error(`UPSTREAM: Tavily search failed (HTTP ${response.status})`);
   }
 
   if (!isRecord(payload) || !Array.isArray(payload.results)) {

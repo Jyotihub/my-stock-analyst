@@ -6,73 +6,10 @@ import { requestGeminiChatCompletion } from './geminiChat';
 import { fetchStockFromConfiguredProvider } from './marketProviders';
 import { searchTavily } from './tavilySearch';
 
-interface DatedSource {
-  title: string;
-  url: string;
-  published_at: string;
-  content: string;
-}
+import { type DatedSource, getRecentSources, sourceMentionsCandidate } from './finderSources';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
-function getRecentSources(results: unknown[], now: Date): DatedSource[] {
-  const cutoff = now.getTime() - 30 * 24 * 60 * 60 * 1000;
-
-  return results.flatMap((result): DatedSource[] => {
-    if (
-      !isRecord(result) ||
-      typeof result.title !== 'string' ||
-      typeof result.url !== 'string' ||
-      typeof result.published_date !== 'string' ||
-      typeof result.content !== 'string'
-    ) {
-      return [];
-    }
-
-    const publishedAt = new Date(result.published_date);
-    if (
-      Number.isNaN(publishedAt.getTime()) ||
-      publishedAt.getTime() < cutoff ||
-      publishedAt.getTime() > now.getTime()
-    ) {
-      return [];
-    }
-
-    try {
-      const url = new URL(result.url);
-      if (url.protocol !== 'https:' && url.protocol !== 'http:') return [];
-    } catch {
-      return [];
-    }
-
-    return [{
-      title: result.title,
-      url: result.url,
-      published_at: publishedAt.toISOString(),
-      content: result.content,
-    }];
-  });
-}
-
-function sourceMentionsCandidate(source: DatedSource, companyName: string, symbol: string): boolean {
-  const normalize = (value: string) =>
-    value.toLowerCase()
-      .replace(/&/g, ' and ')
-      .replace(/[^a-z0-9]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  const sourceText = normalize(`${source.title} ${source.url} ${source.content}`);
-  const companyText = normalize(companyName)
-    .split(' ')
-    .filter((word) => !['limited', 'ltd', 'private', 'pvt', 'incorporated', 'inc'].includes(word))
-    .join(' ');
-  const normalizedSymbol = normalize(symbol);
-  return Boolean(
-    (companyText && sourceText.includes(companyText)) ||
-    (normalizedSymbol && ` ${sourceText} `.includes(` ${normalizedSymbol} `))
-  );
-}
 
 export async function runMultibaggerScan(event: HandlerEvent): Promise<HandlerResponse> {
   if (event.httpMethod !== 'POST') {
@@ -81,7 +18,7 @@ export async function runMultibaggerScan(event: HandlerEvent): Promise<HandlerRe
 
   try {
     const user = await verifyAuthorizedUser(event);
-    if (!checkRateLimit(`multibagger:${user.id}`, 5, 60_000)) {
+    if (!await checkRateLimit(`multibagger:${user.id}`, 5, 60_000)) {
       return { statusCode: 429, body: JSON.stringify({ error: 'Rate limit exceeded.' }) };
     }
 
@@ -188,7 +125,8 @@ CRITICAL RULES:
 
       const symbol = typeof candidate.symbol === 'string' ? candidate.symbol.trim().toUpperCase() : '';
       const candidateLabel = symbol || 'Unknown symbol';
-      const exchange = candidate.exchange === 'BSE' ? 'BSE' : 'NSE';
+      const exchange = candidate.exchange;
+      if (exchange !== 'BSE' && exchange !== 'NSE') return { skipped: 'Invalid exchange' };
       const score = Number(candidate.total_score);
       const candidateSources = Array.isArray(candidate.latest_sources)
         ? candidate.latest_sources
@@ -254,7 +192,8 @@ CRITICAL RULES:
             suggested_entry_high: null,
             scenarios: isRecord(candidate.scenarios) ? candidate.scenarios : {},
             latest_sources: verifiedSources.map(({ title, url, published_at }) => ({ title, url, published_at })),
-            market_data_fetched_at: new Date().toISOString(),
+            market_data_fetched_at: quote.fetched_at,
+            market_provider_at: quote.provider_at,
             market_data_source: quote.data_source,
             market_data_is_realtime: quote.is_realtime,
           },

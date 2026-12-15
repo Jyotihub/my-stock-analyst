@@ -1,9 +1,29 @@
+import { isStale } from '../../../src/lib/quoteTime';
+
+function positive(value: unknown): number | null {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim()))) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function timing(raw: unknown) {
+  const now = Date.now();
+  const epoch = positive(raw);
+  const ms = epoch ? (epoch < 1e12 ? epoch * 1000 : epoch)
+    : typeof raw === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(raw) ? Date.parse(raw) : NaN;
+  const provider_at = ms > 0 && ms <= now ? new Date(ms).toISOString() : null;
+  return { provider_at, fetched_at: new Date(now).toISOString(), is_stale: isStale(provider_at, now) };
+}
+
 export interface NormalizedMarketQuote {
   symbol: string;
   exchange: 'NSE' | 'BSE';
   company_name: string;
   sector: string;
-  market_cap_category: 'Large Cap' | 'Mid Cap' | 'Small Cap' | 'Micro Cap';
+  market_cap_category: 'Large Cap' | 'Mid Cap' | 'Small Cap' | 'Micro Cap' | null;
+  provider_at: string | null;
+  fetched_at: string;
+  is_stale: boolean;
   cmp: number;
   prev_close: number | null;
   day_high: number | null;
@@ -41,14 +61,14 @@ async function fetchProviderResponse(
     if (controller.signal.aborted) {
       throw new Error(`${providerName} request timed out after ${PROVIDER_REQUEST_TIMEOUT_MS / 1000} seconds.`);
     }
-    throw error;
+    throw new Error(`${providerName} request failed`);
   } finally {
     clearTimeout(timeout);
   }
 }
 
-function classifyMarketCap(mcapCr: number | null): 'Large Cap' | 'Mid Cap' | 'Small Cap' | 'Micro Cap' {
-  if (!mcapCr || mcapCr <= 0) return 'Mid Cap';
+function classifyMarketCap(mcapCr: number | null): 'Large Cap' | 'Mid Cap' | 'Small Cap' | 'Micro Cap' | null {
+  if (!mcapCr || mcapCr <= 0) return null;
   if (mcapCr >= 50000) return 'Large Cap';
   if (mcapCr >= 15000) return 'Mid Cap';
   if (mcapCr >= 1000) return 'Small Cap';
@@ -85,12 +105,13 @@ async function fetchFromEODHD(symbol: string, exchange: 'NSE' | 'BSE'): Promise<
   const q = await quoteRes.json();
   const f = fundRes.ok ? await fundRes.json() : null;
 
-  const cmp = Number(q.close || q.previousClose || 0);
-  if (!cmp || Number.isNaN(cmp)) {
+  const cmp = positive(q.close);
+  if (!cmp || cmp < 0.01 || cmp >= 1e12 || (q.code && q.code !== ticker && q.code !== symbol.toUpperCase())) {
     throw new Error(`No valid market price returned for ${ticker}`);
   }
 
-  const rawMcap = f?.Highlights?.MarketCapitalization ? Number(f.Highlights.MarketCapitalization) / 1e7 : null;
+  const cap = positive(f?.Highlights?.MarketCapitalization);
+  const rawMcap = cap ? positive(Number((cap / 1e7).toFixed(2))) : null;
 
   return {
     symbol: symbol.toUpperCase(),
@@ -99,11 +120,11 @@ async function fetchFromEODHD(symbol: string, exchange: 'NSE' | 'BSE'): Promise<
     sector: f?.General?.Sector || 'Unclassified',
     market_cap_category: classifyMarketCap(rawMcap),
     cmp,
-    prev_close: q.previousClose ? Number(q.previousClose) : null,
-    day_high: q.high ? Number(q.high) : null,
-    day_low: q.low ? Number(q.low) : null,
-    week_52_high: f?.Technicals?.['52WeekHigh'] ? Number(f.Technicals['52WeekHigh']) : null,
-    week_52_low: f?.Technicals?.['52WeekLow'] ? Number(f.Technicals['52WeekLow']) : null,
+    prev_close: positive(q.previousClose),
+    day_high: positive(q.high),
+    day_low: positive(q.low),
+    week_52_high: positive(f?.Technicals?.['52WeekHigh']),
+    week_52_low: positive(f?.Technicals?.['52WeekLow']),
     volume: q.volume ? Number(q.volume) : null,
     market_cap_cr: rawMcap ? Number(rawMcap.toFixed(2)) : null,
     pe_ratio: f?.Highlights?.PERatio ? Number(f.Highlights.PERatio) : null,
@@ -116,6 +137,7 @@ async function fetchFromEODHD(symbol: string, exchange: 'NSE' | 'BSE'): Promise<
     profit_growth_3y_pct: null,
     promoter_holding_pct: f?.SharesStats?.PercentInsiders ? Number(f.SharesStats.PercentInsiders) : null,
     promoter_pledge_pct: null,
+    ...timing(q.timestamp),
     data_source: 'EODHD (15-min Delayed / EOD)',
     is_realtime: false,
   };
@@ -139,13 +161,14 @@ async function fetchFromIndianAPI(symbol: string, exchange: 'NSE' | 'BSE'): Prom
   }
 
   const data = await res.json();
-  const cmp = Number(exchange === 'NSE' ? data?.currentPrice?.NSE : data?.currentPrice?.BSE) || Number(data?.currentPrice?.NSE || 0);
+  const cmp = positive(data?.currentPrice?.[exchange]);
 
-  if (!cmp) {
+  if (!cmp || cmp < 0.01 || cmp >= 1e12) {
     throw new Error(`No valid price returned from IndianAPI for ${symbol}`);
   }
 
-  const mcapCr = data?.keyMetrics?.marketCap ? Number(data.keyMetrics.marketCap) : null;
+  const cap = positive(data?.keyMetrics?.marketCap);
+  const mcapCr = cap ? positive(Number(cap.toFixed(2))) : null;
 
   return {
     symbol: symbol.toUpperCase(),
@@ -154,11 +177,11 @@ async function fetchFromIndianAPI(symbol: string, exchange: 'NSE' | 'BSE'): Prom
     sector: data?.industry || 'Unclassified',
     market_cap_category: classifyMarketCap(mcapCr),
     cmp,
-    prev_close: data?.previousClose ? Number(data.previousClose) : null,
-    day_high: data?.dayHigh ? Number(data.dayHigh) : null,
-    day_low: data?.dayLow ? Number(data.dayLow) : null,
-    week_52_high: data?.yearHigh ? Number(data.yearHigh) : null,
-    week_52_low: data?.yearLow ? Number(data.yearLow) : null,
+    prev_close: positive(data?.previousClose),
+    day_high: positive(data?.dayHigh),
+    day_low: positive(data?.dayLow),
+    week_52_high: positive(data?.yearHigh),
+    week_52_low: positive(data?.yearLow),
     volume: data?.volume ? Number(data.volume) : null,
     market_cap_cr: mcapCr,
     pe_ratio: data?.keyMetrics?.peRatio ? Number(data.keyMetrics.peRatio) : null,
@@ -171,6 +194,7 @@ async function fetchFromIndianAPI(symbol: string, exchange: 'NSE' | 'BSE'): Prom
     profit_growth_3y_pct: null,
     promoter_holding_pct: null,
     promoter_pledge_pct: null,
+    ...timing(data?.timestamp ?? data?.lastUpdated),
     data_source: 'IndianAPI (Delayed NSE/BSE Feed)',
     is_realtime: false,
   };
@@ -182,6 +206,7 @@ export async function fetchStockFromConfiguredProvider(
   preferredProvider?: string,
   fallbackProvider?: string | null
 ): Promise<NormalizedMarketQuote> {
+  if (exchange !== 'NSE' && exchange !== 'BSE') throw new Error('Invalid exchange');
   const provider = (preferredProvider || process.env.MARKET_DATA_PROVIDER || 'eodhd').toLowerCase();
   const fallback = fallbackProvider?.toLowerCase();
 

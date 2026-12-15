@@ -33,7 +33,7 @@ export const handler: Handler = async (event) => {
   try {
     const user = await verifyAuthorizedUser(event);
 
-    if (!checkRateLimit(`market-data:${user.id}`, 40, 60_000)) {
+    if (!await checkRateLimit(`market-data:${user.id}`, 40, 60_000)) {
       return { statusCode: 429, body: JSON.stringify({ error: 'Rate limit exceeded. Please wait a minute.' }) };
     }
 
@@ -63,9 +63,9 @@ export const handler: Handler = async (event) => {
       const cleanSymbol = isRecord(item) && typeof item.symbol === 'string'
         ? item.symbol.trim().toUpperCase()
         : '';
-      const cleanExchange = isRecord(item) && item.exchange === 'BSE' ? 'BSE' : 'NSE';
-      if (!/^[A-Z0-9&-]{1,25}$/.test(cleanSymbol)) {
-        return { error: { symbol: cleanSymbol, exchange: cleanExchange, error: 'Invalid ticker symbol format' } };
+      const cleanExchange = isRecord(item) ? item.exchange : null;
+      if ((cleanExchange !== 'NSE' && cleanExchange !== 'BSE') || !/^[A-Z0-9&-]{1,25}$/.test(cleanSymbol)) {
+        return { error: { symbol: cleanSymbol, exchange: cleanExchange, error: 'Invalid ticker or exchange' } };
       }
 
       try {
@@ -76,7 +76,7 @@ export const handler: Handler = async (event) => {
           settings?.fallback_market_provider
         );
 
-        const fetchedAt = new Date().toISOString();
+        const fetchedAt = quote.fetched_at;
         const [priceWrite, fundamentalsWrite] = await Promise.all([
           supabaseAdmin.from('stock_prices').upsert(
             {
@@ -95,6 +95,7 @@ export const handler: Handler = async (event) => {
               market_cap_cr: quote.market_cap_cr,
               data_source: quote.data_source,
               is_realtime: quote.is_realtime,
+              provider_at: quote.provider_at,
               fetched_at: fetchedAt,
             },
             { onConflict: 'symbol,exchange' }

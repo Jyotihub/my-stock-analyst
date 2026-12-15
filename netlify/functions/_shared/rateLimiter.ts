@@ -1,15 +1,11 @@
-const requestLog = new Map<string, number[]>();
+import { supabaseAdmin } from './authGuard';
 
-export function checkRateLimit(key: string, maxRequests = 30, windowMs = 60_000): boolean {
-  const now = Date.now();
-  const timestamps = requestLog.get(key) || [];
-  const valid = timestamps.filter((ts) => now - ts < windowMs);
-
-  if (valid.length >= maxRequests) {
-    return false;
-  }
-
-  valid.push(now);
-  requestLog.set(key, valid);
-  return true;
+export async function checkRateLimit(key: string, maxRequests = 30, windowMs = 60_000): Promise<boolean> {
+  const { data, error } = await supabaseAdmin.rpc('consume_request', {
+    p_bucket: key,
+    p_max: maxRequests,
+    p_window_ms: windowMs,
+  });
+  if (error || typeof data !== 'boolean') throw new Error('Rate limiter unavailable');
+  return data;
 }

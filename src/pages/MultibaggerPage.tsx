@@ -1,3 +1,4 @@
+import { isStale } from '../lib/quoteTime';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Sparkles, Filter } from 'lucide-react';
 import { supabase } from '../lib/supabase';
@@ -16,6 +17,7 @@ interface CurrentQuote {
   data_source: string;
   is_realtime: boolean;
   fetched_at: string;
+  provider_at: string | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -78,7 +80,29 @@ function getCandidateSources(value: unknown): CandidateSource[] {
   });
 }
 
+const Finder = React.lazy(() => import('./finder/Finder'));
+
 export const MultibaggerPage: React.FC = () => {
+  const [legacy, setLegacy] = useState(false);
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold tracking-tight">AI Multibagger Finder</h1>
+        <div className="flex rounded-lg bg-slate-900 p-1 text-xs">
+          {['Financial screen','Web discovery'].map((name, i) => (
+            <button key={name} aria-pressed={legacy === Boolean(i)} onClick={() => setLegacy(Boolean(i))}
+              className="rounded-md px-4 py-2 text-slate-400 aria-pressed:bg-slate-700 aria-pressed:text-white">{name}</button>
+          ))}
+        </div>
+      </div>
+      {legacy ? <WebDiscovery /> : (
+        <React.Suspense fallback={<p>Loading financial screen...</p>}><Finder /></React.Suspense>
+      )}
+    </div>
+  );
+};
+
+const WebDiscovery: React.FC = () => {
   const { session, user } = useAuth();
   const [sectorFocus, setSectorFocus] = useState('All Structural Growth Sectors');
   const [capFilter, setCapFilter] = useState<'ALL' | 'Small Cap' | 'Mid Cap'>('ALL');
@@ -132,7 +156,7 @@ export const MultibaggerPage: React.FC = () => {
 
     const { data: cachedQuotes, error: quoteError } = await supabase
       .from('stock_prices')
-      .select('symbol, exchange, cmp, market_cap_category, data_source, is_realtime, fetched_at')
+      .select('symbol, exchange, cmp, market_cap_category, data_source, is_realtime, fetched_at, provider_at')
       .in('symbol', symbols);
     if (quoteError) {
       setScanNotice(`Scan results loaded, but cached market data could not be loaded: ${quoteError.message}`);
@@ -141,9 +165,11 @@ export const MultibaggerPage: React.FC = () => {
 
     const quoteMap: Record<string, CurrentQuote> = {};
     for (const quote of cachedQuotes || []) {
+      if (!Number.isFinite(quote.cmp) || quote.cmp <= 0) continue;
       quoteMap[quoteKey(quote.symbol, quote.exchange)] = {
+        provider_at: quote.provider_at,
         cmp: Number(quote.cmp),
-        market_cap_category: quote.market_cap_category,
+        market_cap_category: quote.market_cap_category ?? 'Unknown',
         data_source: quote.data_source,
         is_realtime: quote.is_realtime,
         fetched_at: quote.fetched_at,
@@ -285,6 +311,7 @@ export const MultibaggerPage: React.FC = () => {
 
   const runScan = async () => {
     if (!accessToken) return;
+    if (!window.confirm('Use Tavily, Gemini and market providers for up to ten candidates? This is outside the targeted report budget.')) return;
     setScanning(true);
     setScanNotice('');
     try {
@@ -320,6 +347,7 @@ export const MultibaggerPage: React.FC = () => {
 
   const refreshCandidatePrices = async () => {
     if (!session || candidates.length === 0) return;
+    if (!window.confirm('Refresh these prices using market provider credits outside the report budget?')) return;
     setRefreshingPrices(true);
     setScanNotice('');
     try {
@@ -361,7 +389,7 @@ export const MultibaggerPage: React.FC = () => {
           typeof quote.exchange !== 'string' ||
           typeof quote.data_source !== 'string' ||
           typeof quote.is_realtime !== 'boolean' ||
-          !Number.isFinite(Number(quote.cmp))
+          !Number.isFinite(Number(quote.cmp)) || Number(quote.cmp) <= 0
         ) {
           continue;
         }
@@ -373,7 +401,8 @@ export const MultibaggerPage: React.FC = () => {
             : 'Unknown',
           data_source: quote.data_source,
           is_realtime: quote.is_realtime,
-          fetched_at: fetchedAt,
+          fetched_at: typeof quote.fetched_at === 'string' ? quote.fetched_at : fetchedAt,
+          provider_at: typeof quote.provider_at === 'string' ? quote.provider_at : null,
         };
       }
       setCurrentQuotes(quoteMap);
@@ -420,9 +449,9 @@ export const MultibaggerPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">AI Multibagger Finder</h1>
+          <h2 className="font-bold">News-based discovery</h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            100-point quantitative & qualitative screener for Indian Mid-Cap and Small-Cap wealth creators
+            Separate from the financial screen. Scans and quote refreshes use external providers outside the targeted report budget.
           </p>
         </div>
 
@@ -454,7 +483,7 @@ export const MultibaggerPage: React.FC = () => {
               className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2 rounded-lg"
             >
               <Sparkles className="w-4 h-4" />
-              {scanning ? 'Scanning NSE/BSE Universe...' : 'Run AI Discovery Scan'}
+              {scanning ? 'Searching recent coverage...' : 'Run AI Discovery Scan'}
             </button>
           </div>
         </div>
@@ -506,6 +535,7 @@ export const MultibaggerPage: React.FC = () => {
 
             <div className="text-[11px] text-slate-400">
               Market quote fetched: {formatTimestamp(latestQuote?.fetched_at || c.market_data_fetched_at)}
+              {isStale(latestQuote ? latestQuote.provider_at : c.market_provider_at) && ' (stale or unverified)'}
               {' · '}{latestQuote?.data_source || c.market_data_source || 'Provider unavailable'}
               {' · '}{(latestQuote?.is_realtime ?? c.market_data_is_realtime) ? 'Real-time' : 'Delayed/EOD; confirm with provider'}
             </div>

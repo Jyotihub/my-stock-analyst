@@ -1,8 +1,9 @@
+import { isStale } from '../lib/quoteTime';
 import React, { useState } from 'react';
 import { Plus, Calculator, Trash2, History, ArrowUpRight, ArrowDownRight } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../hooks/useAuth';
-import { recalculateHoldingFromTransactions, formatINR } from '../lib/portfolioMath';
+import { formatINR } from '../lib/portfolioMath';
 import type {
   PortfolioHolding,
   StockPrice,
@@ -36,7 +37,7 @@ export const HoldingsPage: React.FC<Props> = ({ holdings, prices, fundamentals, 
   const [quantity, setQuantity] = useState('');
   const [price, setPrice] = useState('');
   const [brokerage, setBrokerage] = useState('0');
-  const [txDate, setTxDate] = useState(new Date().toISOString().slice(0, 10));
+  const [txDate, setTxDate] = useState(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
   const [category, setCategory] = useState('Core Compounder');
   const [thesis, setThesis] = useState('');
   const [splitNum, setSplitNum] = useState('2');
@@ -53,7 +54,8 @@ export const HoldingsPage: React.FC<Props> = ({ holdings, prices, fundamentals, 
       .from('stock_transactions')
       .select('*')
       .eq('holding_id', holding.id)
-      .order('transaction_date', { ascending: false });
+      .order('transaction_date', { ascending: false })
+      .order('ledger_order', { ascending: false });
     setTransactions((data as StockTransaction[]) || []);
   };
 
@@ -65,72 +67,18 @@ export const HoldingsPage: React.FC<Props> = ({ holdings, prices, fundamentals, 
     try {
       const cleanSymbol = symbol.trim().toUpperCase();
 
-      // 1. Find or create parent holding
-      let { data: existingHolding } = await supabase
-        .from('portfolio_holdings')
-        .select('*')
-        .eq('user_id', user.id)
-        .eq('symbol', cleanSymbol)
-        .eq('exchange', exchange)
-        .maybeSingle();
-
-      if (!existingHolding) {
-        const { data: created, error: createErr } = await supabase
-          .from('portfolio_holdings')
-          .insert({
-            user_id: user.id,
-            company_name: companyName.trim() || cleanSymbol,
-            symbol: cleanSymbol,
-            exchange,
-            investment_category: category,
-            investment_thesis: thesis || null,
-          })
-          .select()
-          .single();
-
-        if (createErr) throw createErr;
-        existingHolding = created;
-      }
-
-      // 2. Insert transaction
-      const { error: txErr } = await supabase.from('stock_transactions').insert({
-        user_id: user.id,
-        holding_id: existingHolding.id,
-        symbol: cleanSymbol,
-        exchange,
-        transaction_type: txType,
-        quantity: Number(quantity) || 0,
-        price_per_share: Number(price) || 0,
-        brokerage_charges: Number(brokerage) || 0,
-        split_ratio_numerator: txType === 'SPLIT' ? Number(splitNum) : null,
-        split_ratio_denominator: txType === 'SPLIT' ? Number(splitDen) : null,
-        transaction_date: txDate,
-        notes: thesis || null,
+      const split = txType === 'SPLIT';
+      const free = split || txType === 'BONUS';
+      const { error } = await supabase.rpc('record_transaction', {
+        p_symbol: cleanSymbol, p_exchange: exchange, p_type: txType, p_date: txDate,
+        p_quantity: split ? 0 : Number(quantity),
+        p_price: free ? 0 : Number(price),
+        p_fee: free || txType === 'DIVIDEND' ? 0 : Number(brokerage),
+        p_num: split ? Number(splitNum) : null,
+        p_den: split ? Number(splitDen) : null,
+        p_company: companyName.trim(), p_category: category, p_notes: thesis || null,
       });
-
-      if (txErr) throw txErr;
-
-      // 3. Recompute weighted average cost & totals from full ledger
-      const { data: allTx } = await supabase
-        .from('stock_transactions')
-        .select('*')
-        .eq('holding_id', existingHolding.id);
-
-      const recalculated = recalculateHoldingFromTransactions((allTx as StockTransaction[]) || []);
-
-      await supabase
-        .from('portfolio_holdings')
-        .update({
-          total_quantity: recalculated.totalQuantity,
-          average_buy_price: recalculated.averageBuyPrice,
-          total_invested: recalculated.totalInvested,
-          total_brokerage: recalculated.totalBrokerage,
-          realized_pnl: recalculated.realizedPnl,
-          dividends_received: recalculated.dividendsReceived,
-          status: recalculated.totalQuantity > 0 ? 'ACTIVE' : 'CLOSED',
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', existingHolding.id);
+      if (error) throw error;
 
       setShowAddTxModal(false);
       setCompanyName('');
@@ -224,7 +172,8 @@ export const HoldingsPage: React.FC<Props> = ({ holdings, prices, fundamentals, 
                     <td className="py-3.5 px-3 text-right font-medium">{h.total_quantity}</td>
                     <td className="py-3.5 px-3 text-right">{formatINR(h.average_buy_price)}</td>
                     <td className="py-3.5 px-3 text-right">
-                      <div className="font-semibold">{p ? formatINR(p.cmp) : 'Pending Sync'}</div>
+                      <div title={p ? `Provider: ${p.provider_at ?? 'unknown'} | Retrieved: ${p.fetched_at}` : undefined} className="font-semibold">{p ? formatINR(p.cmp) : 'Pending Sync'}</div>
+                      {p && isStale(p.provider_at) && <small className="text-amber-400">Stale or unverified</small>}
                       {p && (
                         <span className="text-[10px] text-slate-500">
                           {p.is_realtime ? 'Live' : 'Delayed'}
@@ -366,7 +315,7 @@ export const HoldingsPage: React.FC<Props> = ({ holdings, prices, fundamentals, 
                     <input
                       type="number"
                       required
-                      value={splitNum}
+                      min="1" value={splitNum}
                       onChange={(e) => setSplitNum(e.target.value)}
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
                     />
@@ -376,7 +325,7 @@ export const HoldingsPage: React.FC<Props> = ({ holdings, prices, fundamentals, 
                     <input
                       type="number"
                       required
-                      value={splitDen}
+                      min="1" value={splitDen}
                       onChange={(e) => setSplitDen(e.target.value)}
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
                     />
@@ -392,7 +341,7 @@ export const HoldingsPage: React.FC<Props> = ({ holdings, prices, fundamentals, 
                       type="number"
                       step="0.0001"
                       required
-                      value={quantity}
+                      min="0.0001" value={quantity}
                       onChange={(e) => setQuantity(e.target.value)}
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
                     />
@@ -405,7 +354,9 @@ export const HoldingsPage: React.FC<Props> = ({ holdings, prices, fundamentals, 
                       type="number"
                       step="0.01"
                       required={txType !== 'BONUS'}
-                      value={price}
+                      disabled={txType === 'BONUS'}
+                      min="0.01"
+                      value={txType === 'BONUS' ? '' : price}
                       onChange={(e) => setPrice(e.target.value)}
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
                     />
@@ -418,7 +369,9 @@ export const HoldingsPage: React.FC<Props> = ({ holdings, prices, fundamentals, 
                 <input
                   type="number"
                   step="0.01"
-                  value={brokerage}
+                  min="0"
+                  disabled={['BONUS', 'SPLIT', 'DIVIDEND'].includes(txType)}
+                  value={['BONUS', 'SPLIT', 'DIVIDEND'].includes(txType) ? '0' : brokerage}
                   onChange={(e) => setBrokerage(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
                 />

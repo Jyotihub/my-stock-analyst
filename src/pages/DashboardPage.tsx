@@ -1,3 +1,4 @@
+import { isStale } from '../lib/quoteTime';
 import React, { useMemo } from 'react';
 import {
   TrendingUp,
@@ -72,7 +73,7 @@ export const DashboardPage: React.FC<Props> = ({
       currentValue += curVal;
       todaysPnl += dayChange;
 
-      const capCat = priceObj?.market_cap_category || h.market_cap_category || 'Mid Cap';
+      const capCat = priceObj?.market_cap_category ?? 'Unknown';
       const sector = priceObj?.sector || h.sector || 'Unclassified';
 
       capMap[capCat] = (capMap[capCat] || 0) + curVal;
@@ -199,7 +200,9 @@ export const DashboardPage: React.FC<Props> = ({
             {metrics.todaysPnl >= 0 ? '+' : ''}
             {formatINR(metrics.todaysPnl, 0)}
           </p>
-          <p className="text-xs text-slate-500 mt-2">Based on latest exchange close</p>
+          <p className="text-xs text-slate-500 mt-2">{holdings.some(h => isStale(prices[`${h.symbol}:${h.exchange}`]?.provider_at))
+            ? 'Includes stale, unverified or missing quotes'
+            : 'Based on latest exchange close'}</p>
         </div>
       </div>
 

@@ -8,6 +8,7 @@ interface GeminiChatOptions {
   messages: GeminiChatMessage[];
   temperature: number;
   jsonMode?: boolean;
+  singleAttempt?: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -36,25 +37,28 @@ export async function requestGeminiChatCompletion({
   messages,
   temperature,
   jsonMode = false,
+  singleAttempt = false,
 }: GeminiChatOptions): Promise<string> {
+  const attempts = singleAttempt ? 1 : MAX_ATTEMPTS;
   let response: Response | undefined;
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     let currentResponse: Response;
     try {
       currentResponse = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
         method: 'POST',
+        ...(singleAttempt ? { signal: AbortSignal.timeout(15000) } : {}),
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
           model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
           temperature,
+          ...(singleAttempt ? { max_tokens: 1800 } : {}),
           messages,
         }),
       });
     } catch (error: unknown) {
-      if (attempt === MAX_ATTEMPTS - 1) {
-        const detail = error instanceof Error ? `: ${error.message}` : '';
-        throw new Error(`UPSTREAM: Gemini request failed after ${MAX_ATTEMPTS} attempts${detail}`);
+      if (attempt === attempts - 1) {
+        throw new Error(`UPSTREAM: Gemini request failed after ${attempts} attempts`);
       }
 
       await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
@@ -62,7 +66,7 @@ export async function requestGeminiChatCompletion({
     }
 
     response = currentResponse;
-    if (isRetryableStatus(currentResponse.status) && attempt < MAX_ATTEMPTS - 1) {
+    if (isRetryableStatus(currentResponse.status) && attempt < attempts - 1) {
       await new Promise((resolve) =>
         setTimeout(resolve, getRetryDelayMs(currentResponse.headers.get('Retry-After'), attempt))
       );
@@ -72,7 +76,7 @@ export async function requestGeminiChatCompletion({
   }
 
   if (!response) {
-    throw new Error(`UPSTREAM: Gemini request failed after ${MAX_ATTEMPTS} attempts.`);
+    throw new Error(`UPSTREAM: Gemini request failed after ${attempts} attempts.`);
   }
 
   const responseText = await response.text();
@@ -84,9 +88,7 @@ export async function requestGeminiChatCompletion({
   }
 
   if (!response.ok) {
-    const message = isRecord(payload) && isRecord(payload.error) ? payload.error.message : undefined;
-    const detail = typeof message === 'string' ? `: ${message}` : '';
-    throw new Error(`UPSTREAM: Gemini request failed (HTTP ${response.status})${detail}`);
+    throw new Error(`UPSTREAM: Gemini request failed (HTTP ${response.status})`);
   }
 
   const choices = isRecord(payload) && Array.isArray(payload.choices) ? payload.choices : [];

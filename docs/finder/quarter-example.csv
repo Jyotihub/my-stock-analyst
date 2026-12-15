@@ -1,0 +1,16 @@
+isin,period,published,source,sales,pat,eps
+INE000Z01019,2024-03-31,2024-05-10,https://example.invalid/INE000Z01019/quarter,420,55,5.5
+INE000Z01019,2024-06-30,2024-08-09,https://example.invalid/INE000Z01019/quarter,465,60,6
+INE000Z01019,2024-09-30,2024-11-09,https://example.invalid/INE000Z01019/quarter,510,66,6.6
+INE000Z01019,2024-12-31,2025-02-09,https://example.invalid/INE000Z01019/quarter,555,72,7.2
+INE000Z01019,2025-03-31,2025-05-10,https://example.invalid/INE000Z01019/quarter,600,78,7.8
+INE000Z01027,2024-03-31,2024-05-10,https://example.invalid/INE000Z01027/quarter,420,55,5.5
+INE000Z01027,2024-06-30,2024-08-09,https://example.invalid/INE000Z01027/quarter,465,60,6
+INE000Z01027,2024-09-30,2024-11-09,https://example.invalid/INE000Z01027/quarter,510,66,6.6
+INE000Z01027,2024-12-31,2025-02-09,https://example.invalid/INE000Z01027/quarter,555,72,7.2
+INE000Z01027,2025-03-31,2025-05-10,https://example.invalid/INE000Z01027/quarter,600,78,7.8
+INE000Z01035,2024-03-31,2024-05-10,https://example.invalid/INE000Z01035/quarter,420,55,5.5
+INE000Z01035,2024-06-30,2024-08-09,https://example.invalid/INE000Z01035/quarter,465,60,6
+INE000Z01035,2024-09-30,2024-11-09,https://example.invalid/INE000Z01035/quarter,510,66,6.6
+INE000Z01035,2024-12-31,2025-02-09,https://example.invalid/INE000Z01035/quarter,555,72,7.2
+INE000Z01035,2025-03-31,2025-05-10,https://example.invalid/INE000Z01035/quarter,600,78,7.8

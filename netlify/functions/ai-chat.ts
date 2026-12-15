@@ -10,7 +10,7 @@ export const handler: Handler = async (event) => {
 
   try {
     const user = await verifyAuthorizedUser(event);
-    if (!checkRateLimit(`chat:${user.id}`, 15, 60_000)) {
+    if (!await checkRateLimit(`chat:${user.id}`, 15, 60_000)) {
       return { statusCode: 429, body: JSON.stringify({ error: 'Rate limit exceeded.' }) };
     }
 

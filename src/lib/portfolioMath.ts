@@ -11,11 +11,12 @@ export interface RecalculatedPosition {
 
 /**
  * Deterministically replays all chronological transactions for a stock
- * to compute exact weighted average cost, splits, bonuses, rights, and realized P&L.
+ * to preview weighted average cost, splits, bonuses, rights, and realized P&L.
  */
 export function recalculateHoldingFromTransactions(transactions: StockTransaction[]): RecalculatedPosition {
   const sorted = [...transactions].sort((a, b) =>
-    a.transaction_date.localeCompare(b.transaction_date)
+    a.transaction_date.localeCompare(b.transaction_date) || a.ledger_order - b.ledger_order ||
+    a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
   );
 
   let qty = 0;
@@ -25,48 +26,59 @@ export function recalculateHoldingFromTransactions(transactions: StockTransactio
   let dividendsReceived = 0;
 
   for (const tx of sorted) {
-    const q = Number(tx.quantity) || 0;
-    const price = Number(tx.price_per_share) || 0;
-    const charges = Number(tx.brokerage_charges) || 0;
+    const q = Number(tx.quantity);
+    const price = Number(tx.price_per_share);
+    const charges = Number(tx.brokerage_charges);
+    const kind = tx.transaction_type;
+    const free = kind === 'SPLIT' || kind === 'BONUS';
+    if (![q, price, charges].every(n => Number.isFinite(n) && n >= 0)
+      || q !== Number(q.toFixed(4)) || price !== Number(price.toFixed(4)) || charges !== Number(charges.toFixed(2))
+      || (kind === 'SPLIT' ? q !== 0 : q === 0)
+      || (free ? price !== 0 : price === 0)
+      || (kind !== 'SPLIT' && (tx.split_ratio_numerator != null || tx.split_ratio_denominator != null))
+      || ((free || kind === 'DIVIDEND') && charges !== 0)) {
+      throw new Error('Invalid ledger entry');
+    }
     totalBrokerage += charges;
 
     switch (tx.transaction_type) {
       case 'BUY':
       case 'RIGHTS': {
         costBasis += q * price + charges;
-        qty += q;
+        qty = Number((qty + q).toFixed(4));
         break;
       }
       case 'BONUS': {
-        // Bonus shares increase quantity at zero additional cost, lowering average price
-        qty += q;
+        if (!qty) throw new Error('Bonus requires shares');
+        qty = Number((qty + q).toFixed(4));
         break;
       }
       case 'SPLIT': {
         // e.g., 1:5 split -> numerator = 5, denominator = 1
-        const num = Number(tx.split_ratio_numerator) || 1;
-        const den = Number(tx.split_ratio_denominator) || 1;
-        if (den > 0) {
-          qty = qty * (num / den);
+        const num = Number(tx.split_ratio_numerator);
+        const den = Number(tx.split_ratio_denominator);
+        if (!qty || num === den || ![num, den].every(n => Number.isFinite(n) && n > 0 && n === Number(n.toFixed(2)))) {
+          throw new Error('Invalid split');
         }
+        qty = Math.round(qty * num / den * 10000) / 10000;
+        if (!qty) throw new Error('Split below quantity precision');
         break;
       }
       case 'SELL': {
-        if (qty > 0) {
-          const avgCost = costBasis / qty;
-          const sellProceeds = q * price - charges;
-          const costOfSoldShares = q * avgCost;
-          realizedPnl += sellProceeds - costOfSoldShares;
-          costBasis = Math.max(0, costBasis - costOfSoldShares);
-          qty = Math.max(0, qty - q);
-        }
+        if (q > qty) throw new Error('Sale exceeds shares held');
+        const sold = q === qty ? costBasis : costBasis * q / qty;
+        realizedPnl += q * price - charges - sold;
+        costBasis -= sold;
+        qty = Number((qty - q).toFixed(4));
         break;
       }
       case 'DIVIDEND': {
-        // quantity holds dividend per share or 1, price_per_share holds total dividend amount
-        dividendsReceived += q > 0 && price > 0 ? q * price : price;
+        if (q > qty) throw new Error('Dividend exceeds eligible shares');
+        dividendsReceived += q * price;
         break;
       }
+      default:
+        throw new Error('Invalid transaction type');
     }
   }
 
@@ -74,7 +86,7 @@ export function recalculateHoldingFromTransactions(transactions: StockTransactio
 
   return {
     totalQuantity: Number(qty.toFixed(4)),
-    averageBuyPrice: Number(averageBuyPrice.toFixed(2)),
+    averageBuyPrice: Number(averageBuyPrice.toFixed(4)),
     totalInvested: Number(costBasis.toFixed(2)),
     totalBrokerage: Number(totalBrokerage.toFixed(2)),
     realizedPnl: Number(realizedPnl.toFixed(2)),

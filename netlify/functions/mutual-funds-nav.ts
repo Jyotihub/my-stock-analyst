@@ -1,3 +1,4 @@
+import { checkRateLimit } from './_shared/rateLimiter';
 import type { Handler } from '@netlify/functions';
 import { getErrorStatusCode, verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
 
@@ -8,6 +9,9 @@ export const handler: Handler = async (event) => {
 
   try {
     const user = await verifyAuthorizedUser(event);
+    if (!await checkRateLimit(`nav:${user.id}`, 10)) {
+      return { statusCode: 429, body: JSON.stringify({ error: 'Rate limit exceeded' }) };
+    }
     const { data: funds } = await supabaseAdmin
       .from('mutual_fund_holdings')
       .select('*')

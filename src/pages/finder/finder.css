@@ -1,0 +1,17 @@
+.finder { @apply text-xs leading-relaxed text-slate-200 tabular-nums; }
+.finder .panel { @apply rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-5; }
+.finder p { @apply text-slate-400; }
+.finder p.text-amber-300 { color: theme('colors.amber.300'); }
+.finder h4 { @apply text-sm font-semibold; }
+.finder input:not([type=range]), .finder select {
+  @apply max-w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-slate-200;
+}
+.finder label:not(.file-select) { @apply flex min-w-0 flex-col gap-1 text-slate-400; }
+.finder button { @apply inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 font-semibold disabled:opacity-50; }
+.finder .primary { @apply bg-emerald-400 text-slate-950 hover:bg-emerald-300; }
+.finder .secondary { @apply bg-slate-800 text-slate-200 hover:bg-slate-700; }
+.finder summary { @apply cursor-pointer text-slate-200; }
+.finder a { @apply text-sky-400 hover:underline; }
+.finder table { @apply w-full whitespace-nowrap text-left; }
+.finder th,.finder td { @apply border-b border-slate-800 px-3 py-2; }
+.finder th { @apply font-medium text-slate-400; }

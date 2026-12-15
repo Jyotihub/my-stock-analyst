@@ -48,6 +48,7 @@ export interface StockPrice {
   data_source: string;
   is_realtime: boolean;
   fetched_at: string;
+  provider_at: string | null;
 }
 
 export interface StockFundamentals {
@@ -73,6 +74,7 @@ export interface StockFundamentals {
 }
 
 export interface StockTransaction {
+  ledger_order: number;
   id: string;
   user_id: string;
   holding_id: string;

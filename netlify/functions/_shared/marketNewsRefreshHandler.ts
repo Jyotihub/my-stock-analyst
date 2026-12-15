@@ -15,7 +15,7 @@ export async function runMarketNewsRefresh(event: Parameters<Handler>[0]): Promi
 
   try {
     const user = await verifyAuthorizedUser(event);
-    if (!checkRateLimit(`news:${user.id}`, 10, 60_000)) {
+    if (!await checkRateLimit(`news:${user.id}`, 10, 60_000)) {
       return { statusCode: 429, body: JSON.stringify({ error: 'Rate limit exceeded.' }) };
     }
 

@@ -16,5 +16,5 @@
     "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "netlify/functions"]
+  "include": ["src", "netlify/functions", "tests", "vitest.config.ts"]
 }
