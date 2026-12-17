@@ -114,6 +114,8 @@ const PortalShell: React.FC = () => {
   useEffect(() => {
     if (user && !mfaRequired) {
       loadPortfolioData();
+      const timer=window.setInterval(()=>{if(!document.hidden) loadPortfolioData();},60000);
+      return ()=>window.clearInterval(timer);
     }
   }, [user, mfaRequired, loadPortfolioData]);
 

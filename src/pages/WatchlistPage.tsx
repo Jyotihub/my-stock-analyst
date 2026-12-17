@@ -8,6 +8,7 @@ import type { StockPrice } from '../types/database';
 export const WatchlistPage: React.FC<{ prices: Record<string, StockPrice> }> = ({ prices }) => {
   const { user } = useAuth();
   const [items, setItems] = useState<any[]>([]);
+  const [exchange,setExchange]=useState('NSE');
   const [symbol, setSymbol] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [preferredBuy, setPreferredBuy] = useState('');
@@ -29,7 +30,7 @@ export const WatchlistPage: React.FC<{ prices: Record<string, StockPrice> }> = (
     await supabase.from('watchlists').insert({
       user_id: user.id,
       symbol: symbol.trim().toUpperCase(),
-      exchange: 'NSE',
+      exchange,
       company_name: companyName.trim() || symbol.trim().toUpperCase(),
       preferred_buy_price: preferredBuy ? Number(preferredBuy) : null,
       strong_buy_price: strongBuy ? Number(strongBuy) : null,
@@ -49,11 +50,14 @@ export const WatchlistPage: React.FC<{ prices: Record<string, StockPrice> }> = (
       </div>
 
       <form onSubmit={handleAdd} className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap gap-3">
+        <select aria-label="Exchange" className="bg-slate-950 p-2 rounded-lg" value={exchange} onChange={e=>setExchange(e.target.value)}>
+          <option>NSE</option><option>BSE</option>
+        </select>
         <input
           required
           value={symbol}
           onChange={(e) => setSymbol(e.target.value)}
-          placeholder="NSE Ticker"
+          placeholder="Trading symbol"
           className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs uppercase"
         />
         <input
@@ -97,11 +101,14 @@ export const WatchlistPage: React.FC<{ prices: Record<string, StockPrice> }> = (
           </thead>
           <tbody className="divide-y divide-slate-800">
             {items.map((w) => {
-              const cmp = prices[`${w.symbol}:${w.exchange}`]?.cmp;
-              const inZone = cmp && w.preferred_buy_price && cmp <= w.preferred_buy_price;
+              const price=prices[w.symbol+':'+w.exchange];
+              const cmp=price?.cmp;
+              const age=Date.now()-Date.parse(price?.provider_at || '');
+              const inZone = price?.data_source==='Upstox' && age>=0 && age<=300000 && cmp &&
+                cmp<=Math.max(w.preferred_buy_price||0,w.strong_buy_price||0);
               return (
                 <tr key={w.id}>
-                  <td className="p-3.5 font-bold">{w.symbol} <span className="font-normal text-slate-400">({w.company_name})</span></td>
+                  <td className="p-3.5 font-bold">{w.exchange} ? {w.symbol} <span className="font-normal text-slate-400">({w.company_name})</span></td>
                   <td className="p-3.5 text-right">{cmp ? formatINR(cmp) : '—'}</td>
                   <td className="p-3.5 text-right text-emerald-400">{formatINR(w.preferred_buy_price)}</td>
                   <td className="p-3.5 text-right text-emerald-300">{formatINR(w.strong_buy_price)}</td>

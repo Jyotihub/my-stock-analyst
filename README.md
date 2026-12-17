@@ -10,6 +10,10 @@ Single-owner portfolio and equity research portal for Indian markets. React, Typ
 
 Run `npm run typecheck`, `npm test` and `npm run build` before review. CI runs these steps on pushes and pull requests. Vitest mocks external services. PGlite runs migrations against in-memory PostgreSQL with stand-in Auth functions and native UUID generation.
 
+## Upstox market data
+
+Apply migration 012 and follow the [private monitoring setup and file list](UPSTOX.md) before enabling scheduled refresh. The owner can choose the fallback in Settings. The Alerts page shows threshold and token warnings.
+
 ## Portfolio rules
 
 The Holdings form calls `record_transaction`. PostgreSQL derives the owner from the session, locks the position, inserts the event and recalculates the full history atomically. Transactions sort by trade date then ledger order. BUY and RIGHTS capitalize fees. SELL subtracts fees and proportional cost from proceeds. Closing a position clears cost basis. BONUS adds free shares. SPLIT uses new shares divided by old shares, rounding quantity to four decimals. DIVIDEND uses eligible shares times cash per share and tracks income separately. Enter the eligibility date when shares were held. Corporate actions carry zero fees. The database numeric results are authoritative. The TypeScript helper uses floating point for previews.
@@ -22,4 +26,4 @@ Open **AI Multibagger Finder** and choose **Try example** for a fictional, provi
 
 ### Screener shortlists with Upstox
 
-For the Stock batches tab, apply migration 011 after 010 and set the server-only UPSTOX_ANALYTICS_TOKEN. Use Netlify Dev. Paste up to 50 tickers or upload the [example format](public/shortlist.csv). Review the [batch workflow and scoring rules](FINDER_GUIDE.md#stock-batches) before enabling a live run. The token is optional for other tabs.
+For the Stock batches tab, apply migration 011 after 010 and set the server-only UPSTOX_ANALYTICS_TOKEN. Use Netlify Dev. Paste up to 50 tickers or upload the [example format](public/shortlist.csv). Review the [batch workflow and scoring rules](FINDER_GUIDE.md#stock-batches) before enabling a live run. The same server credential powers the market monitor.

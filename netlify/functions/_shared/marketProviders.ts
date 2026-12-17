@@ -1,3 +1,4 @@
+import { upstox } from './upstoxMarket';
 import { isStale } from '../../../src/lib/quoteTime';
 
 function positive(value: unknown): number | null {
@@ -207,10 +208,11 @@ export async function fetchStockFromConfiguredProvider(
   fallbackProvider?: string | null
 ): Promise<NormalizedMarketQuote> {
   if (exchange !== 'NSE' && exchange !== 'BSE') throw new Error('Invalid exchange');
-  const provider = (preferredProvider || process.env.MARKET_DATA_PROVIDER || 'eodhd').toLowerCase();
+  const provider = (preferredProvider || process.env.MARKET_DATA_PROVIDER || 'upstox').toLowerCase();
   const fallback = fallbackProvider?.toLowerCase();
 
   const fetchFromProvider = (providerName: string) => {
+    if (providerName === 'upstox') return upstox.quote({symbol,exchange});
     if (providerName === 'indianapi') return fetchFromIndianAPI(symbol, exchange);
     if (providerName === 'eodhd') return fetchFromEODHD(symbol, exchange);
     throw new Error(`Unsupported market data provider: ${providerName}`);

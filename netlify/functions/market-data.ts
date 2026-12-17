@@ -1,3 +1,4 @@
+import { upstox, asQuote, ticker, type Target } from './_shared/upstoxMarket';
 import type { Handler } from '@netlify/functions';
 import { getErrorStatusCode, verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
 import { checkRateLimit } from './_shared/rateLimiter';
@@ -43,12 +44,19 @@ export const handler: Handler = async (event) => {
     } catch {
       return { statusCode: 400, body: JSON.stringify({ error: 'Request body must be valid JSON.' }) };
     }
+    if(isRecord(body) && (body.candles==='daily'||body.candles==='intraday')){
+      const {symbol,exchange}=body;
+      if(typeof symbol!=='string'||!/^[A-Z0-9&-]{1,25}$/.test(symbol)||(exchange!=='NSE'&&exchange!=='BSE'))
+        return {statusCode:400,body:'{}'};
+      const data=await upstox.candles({symbol,exchange},body.candles==='intraday');
+      return {statusCode:200,headers:{'Cache-Control':'private, no-store'},body:JSON.stringify(data)};
+    }
     const items = isRecord(body) && Array.isArray(body.items) ? body.items : [];
 
-    if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
+    if (!Array.isArray(items) || items.length === 0 || items.length > 500) {
       return {
         statusCode: 400,
-        body: JSON.stringify({ error: 'Provide between 1 and 50 valid { symbol, exchange } items.' }),
+        body: JSON.stringify({ error: 'Provide between 1 and 500 valid { symbol, exchange } items.' }),
       };
     }
 
@@ -59,6 +67,16 @@ export const handler: Handler = async (event) => {
       .single();
     if (settingsError) throw settingsError;
 
+    const primary=settings?.primary_market_provider;
+    const batch=primary==='upstox';
+    if(!batch && items.length>50) return {statusCode:400,body:JSON.stringify({error:'Legacy providers support 50 items.'})};
+    const targets:Target[]=items.flatMap(item=>{
+      if(!isRecord(item) || typeof item.symbol!=='string' || (item.exchange!=='NSE'&&item.exchange!=='BSE')) return [];
+      const symbol=item.symbol.trim().toUpperCase();
+      return /^[A-Z0-9&-]{1,25}$/.test(symbol)?[{symbol,exchange:item.exchange}]:[];
+    });
+    const prices=batch?await upstox.quotes(targets).catch(()=>new Map()):new Map();
+    let fallbackBudget=16;
     const outcomes = await mapWithConcurrency(items, 8, async (item) => {
       const cleanSymbol = isRecord(item) && typeof item.symbol === 'string'
         ? item.symbol.trim().toUpperCase()
@@ -69,13 +87,18 @@ export const handler: Handler = async (event) => {
       }
 
       try {
+        const price=prices.get(ticker({symbol:cleanSymbol,exchange:cleanExchange}));
+        if(price) return {quote:asQuote(price)};
+        if(batch && (!settings.fallback_market_provider || fallbackBudget--<=0))
+          throw Error('No verified Upstox quote');
         const quote = await fetchStockFromConfiguredProvider(
           cleanSymbol,
           cleanExchange,
-          settings?.primary_market_provider,
-          settings?.fallback_market_provider
+          batch?settings.fallback_market_provider:primary,
+          batch?null:settings?.fallback_market_provider
         );
 
+        if(quote.data_source==='Upstox') return {quote};
         const fetchedAt = quote.fetched_at;
         const [priceWrite, fundamentalsWrite] = await Promise.all([
           supabaseAdmin.from('stock_prices').upsert(
@@ -139,6 +162,7 @@ export const handler: Handler = async (event) => {
     const errors = outcomes.flatMap((outcome) => outcome.error ? [outcome.error] : []);
 
     return {
+      headers:{'Cache-Control':'private, no-store'},
       statusCode: 200,
       body: JSON.stringify({
         refreshed_at: new Date().toISOString(),

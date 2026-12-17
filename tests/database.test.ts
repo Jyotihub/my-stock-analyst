@@ -136,3 +136,17 @@ test('batch owner isolation, exclusive lease, recovery and selective retry',asyn
   await db.exec('reset role');
   expect((await db.query('select results,processed from finder_batches')).rows).toEqual([{results:{one:{close:20}},processed:1}]);
 });
+test('market target union, pinned cache identity and private usage counters', async()=>{
+  await db.exec(`insert into watchlists(user_id,symbol,exchange,company_name)
+    values ('${owner}','ABC','NSE','ABC');
+    insert into stock_prices(symbol,exchange,company_name,data_source,provider_at,cmp,instrument_key)
+    values ('ABC','NSE','ABC','Upstox',now(),42,'NSE_EQ|A');
+    update stock_prices set cmp=50, provider_at=now()-interval '1 hour' where symbol='ABC';
+    update stock_prices set instrument_key='BSE_EQ|A', cmp=80 where symbol='ABC';`);
+  expect((await db.query("select cmp::int as price from stock_prices where symbol='ABC'")).rows).toEqual([{price:42}]);
+  expect((await db.query(`select jsonb_array_length(market_targets('${owner}')) as n`)).rows).toEqual([{n:1}]);
+  await db.exec("set role service_role; select reserve_upstox('quotes'); reset role; set role authenticated");
+  await expect(db.exec("select reserve_upstox('quotes')")).rejects.toThrow(/permission denied/);
+  await expect(db.exec("select * from market_usage")).rejects.toThrow(/permission denied/);
+  await db.exec('reset role');
+});

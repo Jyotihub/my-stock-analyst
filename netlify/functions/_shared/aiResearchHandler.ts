@@ -12,6 +12,14 @@ export async function runAiResearch(event: HandlerEvent): Promise<HandlerRespons
 
   try {
     const user = await verifyAuthorizedUser(event);
+    return await researchForOwner(user,JSON.parse(event.body || '{}'));
+  } catch(error) {
+    return {statusCode:getErrorStatusCode(error),body:JSON.stringify({error:'Research unavailable'})};
+  }
+}
+
+export async function researchForOwner(user:{id:string},input:{symbol:string;exchange?:string;company_name?:string}):Promise<HandlerResponse>{
+  try {
     if (!await checkRateLimit(`ai-research:${user.id}`, 10, 60_000)) {
       return { statusCode: 429, body: JSON.stringify({ error: 'Rate limit exceeded. Wait 60 seconds.' }) };
     }
@@ -27,7 +35,7 @@ export async function runAiResearch(event: HandlerEvent): Promise<HandlerRespons
       };
     }
 
-    const { symbol, exchange = 'NSE', company_name } = JSON.parse(event.body || '{}');
+    const { symbol, exchange = 'NSE', company_name } = input;
     const cleanSymbol = String(symbol || '').trim().toUpperCase();
     const cleanExchange = exchange === 'BSE' ? 'BSE' : 'NSE';
 

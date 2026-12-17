@@ -160,6 +160,12 @@ CRITICAL RULES:
           marketSettings?.primary_market_provider,
           marketSettings?.fallback_market_provider
         );
+        if(quote.data_source==='Upstox' && !quote.market_cap_cr && marketSettings?.fallback_market_provider){
+          const extra=await fetchStockFromConfiguredProvider(symbol,exchange,marketSettings.fallback_market_provider);
+          quote.market_cap_cr=extra.market_cap_cr;
+          quote.market_cap_category=extra.market_cap_category;
+          quote.data_source+=' + cap from '+extra.data_source;
+        }
         if (
           !quote.market_cap_cr ||
           (quote.market_cap_category !== 'Small Cap' && quote.market_cap_category !== 'Mid Cap')

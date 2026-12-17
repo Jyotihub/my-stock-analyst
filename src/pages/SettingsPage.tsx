@@ -12,6 +12,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings }) => {
   const [cash, setCash] = useState(String(settings.available_cash));
   const [logoutMin, setLogoutMin] = useState(String(settings.auto_logout_minutes));
   const [provider, setProvider] = useState(settings.primary_market_provider);
+  const [fallback,setFallback]=useState(settings.fallback_market_provider || '');
   const [mfaQr, setMfaQr] = useState<string | null>(null);
   const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState('');
@@ -23,6 +24,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings }) => {
       available_cash: Number(cash) || 0,
       auto_logout_minutes: Math.max(5, Math.min(240, Number(logoutMin) || 15)),
       primary_market_provider: provider,
+      fallback_market_provider: fallback || null,
     });
     setStatusMsg('Settings saved securely.');
   };
@@ -86,9 +88,17 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings }) => {
             onChange={(e) => setProvider(e.target.value)}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
           >
+            <option value="upstox">Upstox (NSE & BSE)</option>
             <option value="eodhd">EODHD (NSE & BSE Quotes + Fundamentals)</option>
             <option value="indianapi">IndianAPI (Native NSE/BSE Feed)</option>
           </select>
+          <label className="block text-xs text-slate-400 my-2">Fallback provider
+            <select value={fallback} onChange={e=>setFallback(e.target.value)} className="block bg-slate-950 p-2 w-full">
+              <option value="">Disabled</option>
+              <option value="eodhd">EODHD</option>
+              <option value="indianapi">IndianAPI</option>
+            </select>
+          </label>
         </div>
 
         <div>

@@ -10,7 +10,7 @@ Set the following in Netlify using the names in .env.example.
 | --- | --- |
 | Public build | VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY |
 | Functions | VITE_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and AUTHORIZED_OWNER_UUID |
-| Market providers | EODHD_API_KEY and/or INDIANAPI_KEY for enabled providers. MARKET_DATA_PROVIDER defaults to eodhd. User settings take precedence. |
+| Market providers | EODHD_API_KEY and/or INDIANAPI_KEY for enabled providers. MARKET_DATA_PROVIDER defaults to upstox. See [monitor configuration](UPSTOX.md). User settings take precedence. |
 | AI and search | OPENAI_API_KEY holds the Gemini credential for the existing compatibility endpoint. GEMINI_MODEL is optional. TAVILY_API_KEY enables search. |
 
 Keep provider and service secrets in function scope only. Never share production credentials with preview builds. The owner must be a valid Auth UUID. The service role bypasses RLS, so handlers verify the bearer session, environment owner and database owner before accessing user data. The client MFA prompt alone does not enforce AAL2 on direct API requests.
