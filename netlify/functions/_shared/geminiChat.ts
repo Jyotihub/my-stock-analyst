@@ -5,10 +5,12 @@ export interface GeminiChatMessage {
 
 interface GeminiChatOptions {
   apiKey: string;
+  model?: string;
   messages: GeminiChatMessage[];
   temperature: number;
   jsonMode?: boolean;
   singleAttempt?: boolean;
+  signal?: AbortSignal;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -34,10 +36,12 @@ function isRetryableStatus(status: number): boolean {
 
 export async function requestGeminiChatCompletion({
   apiKey,
+  model,
   messages,
   temperature,
   jsonMode = false,
   singleAttempt = false,
+  signal,
 }: GeminiChatOptions): Promise<string> {
   const attempts = singleAttempt ? 1 : MAX_ATTEMPTS;
   let response: Response | undefined;
@@ -46,10 +50,10 @@ export async function requestGeminiChatCompletion({
     try {
       currentResponse = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
         method: 'POST',
-        ...(singleAttempt ? { signal: AbortSignal.timeout(15000) } : {}),
+        signal: signal ?? (singleAttempt ? AbortSignal.timeout(15000) : undefined),
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
-          model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+          model: model || process.env.GEMINI_MODEL || 'gemini-3.8-flash',
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
           temperature,
           ...(singleAttempt ? { max_tokens: 1800 } : {}),
@@ -57,6 +61,7 @@ export async function requestGeminiChatCompletion({
         }),
       });
     } catch (error: unknown) {
+      if (signal?.aborted) throw signal.reason;
       if (attempt === attempts - 1) {
         throw new Error(`UPSTREAM: Gemini request failed after ${attempts} attempts`);
       }
@@ -95,7 +100,11 @@ export async function requestGeminiChatCompletion({
   const firstChoice = choices[0];
   const completionMessage = isRecord(firstChoice) ? firstChoice.message : undefined;
   const content = isRecord(completionMessage) ? completionMessage.content : undefined;
-  if (typeof content !== 'string') {
+  if (typeof content !== 'string' || !content.trim()) {
+    if (isRecord(firstChoice) && firstChoice.finish_reason === 'length')
+      throw new Error('UPSTREAM: Gemini exhausted its response budget.');
+    if (isRecord(firstChoice) && firstChoice.finish_reason === 'content_filter')
+      throw new Error('UPSTREAM: Gemini filtered this response.');
     throw new Error('UPSTREAM: Gemini returned no completion content.');
   }
 

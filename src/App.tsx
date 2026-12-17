@@ -66,6 +66,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ElementType }> =
 
 const PortalShell: React.FC = () => {
   const { user, session, loading, mfaRequired, signOut } = useAuth();
+  const [researchTarget,setResearchTarget]=useState<{symbol:string;exchange:'NSE'|'BSE';company_name:string}>();
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [darkMode, setDarkMode] = useState(true);
 
@@ -189,7 +190,7 @@ const PortalShell: React.FC = () => {
               return (
                 <button
                   key={item.id}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => {setResearchTarget(undefined);setActiveTab(item.id);}}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition ${
                     active
                       ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/30'
@@ -241,11 +242,12 @@ const PortalShell: React.FC = () => {
             onReload={loadPortfolioData}
           />
         )}
-        {activeTab === 'research' && <StockResearchPage />}
+        {activeTab === 'research' && <StockResearchPage initial={researchTarget} />}
         {activeTab === 'multibagger' && <MultibaggerPage />}
         {activeTab === 'smart-money' && <SmartMoneyPage />}
         {activeTab === 'news' && <NewsPage />}
-        {activeTab === 'watchlist' && <WatchlistPage prices={prices} />}
+        {activeTab === 'watchlist' && <WatchlistPage prices={prices} onResearch={target=>{setResearchTarget(target);setActiveTab('research');}}
+          onInvestors={()=>setActiveTab('smart-money')} />}
         {activeTab === 'mutual-funds' && <MutualFundsPage />}
         {activeTab === 'assistant' && <AssistantPage />}
         {activeTab === 'alerts' && <AlertsPage />}

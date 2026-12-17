@@ -71,3 +71,11 @@ To roll back the Finder alone, disable new reports and restore the previous app 
 5. Test one non-financial company before a larger run. Check its ISIN and exchange, compare the annual amounts against a consolidated filing, verify quote date and review any missing fields. Confirm access isolation with a non-owner account. See the [Finder guide](FINDER_GUIDE.md#stock-batches).
 
 If the worker cannot start, verify Netlify background function availability, the service key, owner UUID and migration 011. Check only sanitised logs. A running lease expires after three minutes without progress. Allow a provider cooldown before resuming. To roll back, stop new requests, drain workers, remove the token and restore the preceding app/functions version. Retain the additive migration and private summaries for recovery. Export any required data before considering schema removal.
+
+## Stock Research calculations
+
+After 012, apply [013_research_evidence.sql](supabase/migrations/013_research_evidence.sql) and then [014_entry_policy.sql](supabase/migrations/014_entry_policy.sql) before enabling new reports or scheduled AI. Pause the monitor during the upgrade so the worker and market_targets RPC change together. See [Stock Research](UPSTOX.md#stock-research) for configuration and verification.
+
+## Interactive chat
+
+My Investment Analyst uses GEMINI_CHAT_MODEL, then GEMINI_MODEL if set, otherwise gemini-3.5-flash-lite. Set GEMINI_CHAT_MODEL to override just chat. The chat request has a 25-second deadline. If a request fails, check the ai-chat failure line for the stage and upstream HTTP status. Never share credentials or private portfolio details.

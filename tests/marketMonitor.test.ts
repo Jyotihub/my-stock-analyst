@@ -22,7 +22,7 @@ test('strict listing and session checks including a special session',()=>{
   expect(signal(w,q,[{...session,exchange:'NSE'}],now)).toBeUndefined();
   expect(signal(w,q,[session],now+300001)).toBeUndefined();
   expect(signal(w,q,[session],now)).toEqual({zone:'manual preferred',significant:true});
-  expect(signal(w,{...q,cmp:105},[session],now)?.zone).toBe('dynamic preferred');
+  expect(signal(w,{...q,cmp:105},[session],now)).toBeUndefined();
   for(const bad of [{last_price:0},{last_price:NaN},{symbol:'OTHER'},{instrument_token:'NSE_EQ|'+row.isin},
     {last_trade_time:now+1},{last_trade_time:null}]){
     expect(normalize(row,{...raw,...bad},now)).toBeUndefined();
@@ -93,4 +93,21 @@ test('invalid dispatch credentials cannot reach the owner data',async()=>{
   vi.stubEnv('MARKET_MONITOR_SECRET','a'.repeat(32));
   expect(await handler({httpMethod:'POST',headers:{}} as any,{} as any,()=>{})).toMatchObject({statusCode:403});
   expect(db.rpc).not.toHaveBeenCalled();
+});
+
+test('Suzlon discrepancy generates a review instead of a price target even under manual thresholds',async()=>{
+  const report={fair_value_estimate:112.24,verdict:'HOLD',strong_buy_zone_low:72.96,strong_buy_zone_high:89.79,
+    attractive_buy_zone_low:89.79,attractive_buy_zone_high:101.02};
+  const {insert,fetch}=setup();
+  db.rpc.mockImplementation(async name=>({data:name==='market_targets'?[{...w,report}]:true}));
+  fetch.mockImplementation(async url=>Response.json({status:'success',data:url.includes('holidays')?[]:
+    url.includes('timings')?[session]:{'BSE_EQ:TEST':{...raw,last_price:33.92}}}));
+  vi.stubEnv('MARKET_AI_ENABLED','true');
+  const ai=vi.spyOn(await import('../netlify/functions/_shared/aiResearchHandler'),'researchForOwner')
+    .mockResolvedValue({statusCode:200,body:''});
+  await monitor('owner');
+  await monitor('owner');
+  expect(ai).toHaveBeenCalledTimes(1);
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({alert_type:'FUNDAMENTAL_ALERT',severity:'WARNING'}));
+  expect(insert).not.toHaveBeenCalledWith(expect.objectContaining({alert_type:'PRICE_TARGET'}));
 });

@@ -1,3 +1,5 @@
+import { decide } from '../lib/entryPolicy';
+import { ResearchEvidence } from './ResearchEvidence';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Search, Sparkles, ExternalLink, ShieldAlert, CheckCircle2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
@@ -25,12 +27,12 @@ async function triggerResearchWorker(jobId: string, accessToken: string): Promis
   }
 }
 
-export const StockResearchPage: React.FC = () => {
+export const StockResearchPage: React.FC<{initial?:{symbol:string;exchange:'NSE'|'BSE';company_name:string}}> = ({initial}) => {
   const { session, user } = useAuth();
   const accessToken = session?.access_token;
-  const [symbol, setSymbol] = useState('');
-  const [exchange, setExchange] = useState<'NSE' | 'BSE'>('NSE');
-  const [companyName, setCompanyName] = useState('');
+  const [symbol, setSymbol] = useState(initial?.symbol || '');
+  const [exchange, setExchange] = useState<'NSE' | 'BSE'>(initial?.exchange || 'NSE');
+  const [companyName, setCompanyName] = useState(initial?.company_name || '');
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [researchStatus, setResearchStatus] = useState('');
@@ -47,10 +49,13 @@ export const StockResearchPage: React.FC = () => {
       .order('created_at', { ascending: false })
       .limit(10);
     setPastReports(data || []);
-    if (data && data.length > 0 && !activeReport) {
+    if (initial && !activeReport) {
+      const match=data?.find(r=>r.symbol===initial.symbol && r.exchange===initial.exchange);
+      if(match) setActiveReport({recommendation:match,research:match.stock_research});
+    } else if (data && data.length > 0 && !activeReport) {
       setActiveReport({ recommendation: data[0], research: data[0].stock_research });
     }
-  }, [activeReport, user]);
+  }, [activeReport, user, initial]);
 
   useEffect(() => {
     void loadHistory();
@@ -236,13 +241,17 @@ export const StockResearchPage: React.FC = () => {
 
   const rec = activeReport?.recommendation;
   const resDoc = activeReport?.research;
+  const status=rec?decide(rec.cmp_at_analysis,rec):'';
+  const legacy=rec?.entry_policy?.version!==2;
+  const withheld=legacy || /review/i.test(status);
+  const range=(a:number,b:number)=>withheld||!a||!b?'Withheld':formatINR(a)+' – '+formatINR(b);
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">AI Stock Research & Recommendation Engine</h1>
         <p className="text-xs text-slate-400 mt-0.5">
-          Deep fundamental, technical, valuation, and verified news analysis tailored for long-term investors
+          Upstox calculations, reported holdings and AI interpretation for long-term research
         </p>
       </div>
 
@@ -290,6 +299,12 @@ export const StockResearchPage: React.FC = () => {
 
       {rec && resDoc && (
         <div className="space-y-6">
+          {withheld && <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
+            <strong>{status==='Deep discount · review'?'Deep discount · review required':'Entry levels withheld'}</strong>
+            {rec.fair_value_estimate>0 && <p>Trade at analysis was {Math.abs(100*(rec.cmp_at_analysis/rec.fair_value_estimate-1)).toFixed(1)}% {rec.cmp_at_analysis<rec.fair_value_estimate?'below':'above'} the model estimate.</p>}
+            {legacy?<p>Previous valuation method. Regenerate to check earnings, peer multiples and recent support.</p>:
+              rec.entry_policy.reasons.map((reason:string)=><p key={reason}>{reason}</p>)}
+          </div>}
           {/* Verdict Banner */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 flex flex-col lg:flex-row justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
@@ -299,7 +314,7 @@ export const StockResearchPage: React.FC = () => {
                   {rec.exchange}: {rec.symbol}
                 </span>
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                  {rec.verdict}
+                  {legacy?'Historical verdict: ':''}{rec.verdict}
                 </span>
               </div>
               <p className="text-sm text-slate-300 leading-relaxed">{resDoc.beginner_summary}</p>
@@ -312,25 +327,26 @@ export const StockResearchPage: React.FC = () => {
                 <span className="font-bold text-sm">{formatINR(rec.cmp_at_analysis)}</span>
               </div>
               <div>
-                <span className="text-slate-400 block">Fair Value Est.</span>
+                <span className="text-slate-400 block">Base estimate</span>
                 <span className="font-bold text-sm text-sky-400">{formatINR(rec.fair_value_estimate)}</span>
               </div>
               <div>
                 <span className="text-slate-400 block">Attractive Buy Zone</span>
                 <span className="font-semibold text-emerald-400">
-                  {formatINR(rec.attractive_buy_zone_low, 0)} – {formatINR(rec.attractive_buy_zone_high, 0)}
+                  {range(rec.attractive_buy_zone_low,rec.attractive_buy_zone_high)}
                 </span>
               </div>
               <div>
                 <span className="text-slate-400 block">Strong Buy Zone</span>
                 <span className="font-semibold text-emerald-300">
-                  {formatINR(rec.strong_buy_zone_low, 0)} – {formatINR(rec.strong_buy_zone_high, 0)}
+                  {range(rec.strong_buy_zone_low,rec.strong_buy_zone_high)}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* 5 Scorecard Ratings */}
+          {resDoc.evidence?<ResearchEvidence data={resDoc.evidence}/>:<p className="text-xs text-amber-300">Legacy report. Regenerate for calculated figures and data coverage.</p>}
+          <h3 className="font-semibold">AI interpretation & ratings</h3>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             {[
               { label: 'Fundamental', val: rec.fundamental_rating },
@@ -356,7 +372,7 @@ export const StockResearchPage: React.FC = () => {
               <div key={sc.title} className={`bg-slate-900 border ${sc.color} rounded-xl p-4 text-xs space-y-1.5`}>
                 <div className="flex justify-between font-bold">
                   <span>{sc.title}</span>
-                  <span>Target: {formatINR(sc.data?.target_price, 0)}</span>
+                  <span>Scenario {formatINR(sc.data?.target_price, 0)}</span>
                 </div>
                 <p className="text-slate-400 leading-relaxed">{sc.data?.thesis}</p>
               </div>
@@ -385,14 +401,15 @@ export const StockResearchPage: React.FC = () => {
               ))}
               <div className="pt-2 border-t border-slate-800">
                 <span className="font-semibold text-emerald-400">Accumulation Plan: </span>
-                <span className="text-slate-300">{rec.accumulation_strategy}</span>
+                <span className="text-slate-300">{withheld?'Paused pending review.':rec.accumulation_strategy}</span>
               </div>
             </div>
           </div>
 
           {/* Verified News & Sources */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3 text-xs">
-            <h3 className="font-bold text-sm">Latest News & Source Citations</h3>
+            <h3 className="font-bold text-sm">News & source links</h3>
+            {!resDoc.news_analysis?.length && <p className="text-slate-400">No linked news items available.</p>}
             {(resDoc.news_analysis || []).map((n: any, i: number) => (
               <div key={i} className="p-3 bg-slate-950 border border-slate-800 rounded-lg flex justify-between gap-4">
                 <div>
@@ -406,7 +423,7 @@ export const StockResearchPage: React.FC = () => {
                   </div>
                   <p className="text-slate-400 mt-1">{n.impact}</p>
                 </div>
-                {n.source_url && (
+                {/^https?:\/\//i.test(n.source_url||'') && (
                   <a
                     href={n.source_url}
                     target="_blank"

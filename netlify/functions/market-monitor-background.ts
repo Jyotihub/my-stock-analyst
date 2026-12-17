@@ -6,10 +6,10 @@ import {indiaToday} from '../../src/lib/finder/input';
 import {openSession, signal, tradingSessions, type Watch} from './_shared/marketSignals';
 import {researchForOwner} from './_shared/aiResearchHandler';
 
-async function notify(owner:string,key:string,message:string,symbol?:string){
+async function notify(owner:string,key:string,message:string,symbol?:string,review=false){
   const saved=await db.from('notifications').insert({user_id:owner,market_event:key,
-    alert_type:symbol?'PRICE_TARGET':'FUNDAMENTAL_ALERT',symbol,
-    title:symbol?'Watchlist entry threshold':'Market monitor',severity:symbol?'INFO':'WARNING',message});
+    alert_type:symbol&&!review?'PRICE_TARGET':'FUNDAMENTAL_ALERT',symbol,
+    title:review?'Valuation review required':symbol?'Watchlist entry threshold':'Market monitor',severity:symbol&&!review?'INFO':'WARNING',message});
   if(saved.error?.code==='23505') return false;
   if(saved.error) throw Error('Notification storage failed');
   const token=process.env.TELEGRAM_BOT_TOKEN,chat_id=process.env.TELEGRAM_OWNER_CHAT_ID;
@@ -58,8 +58,10 @@ export async function monitor(owner:string){
       if(q.is_realtime) received++;
       const event=signal(w,q,sessions);
       if(!event) continue;
+      const review=event.zone==='valuation review';
       const fresh=await notify(owner,day+':'+ticker(w)+':'+event.zone.split(' ')[1],
-        ticker(w)+' at INR '+q.cmp+' reached the '+event.zone+' threshold. Trade '+q.provider_at,w.symbol);
+        review?ticker(w)+' at INR '+q.cmp+' breached a valuation or support floor. Entry alerts paused. Review earnings and corporate actions.':
+          ticker(w)+' at INR '+q.cmp+' reached the '+event.zone+' threshold. Trade '+q.provider_at,w.symbol,review);
       if(fresh && event.significant) research.push(w);
     }
     health=received===expected?'ok':'partial';

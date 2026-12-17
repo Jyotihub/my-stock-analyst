@@ -1,4 +1,6 @@
-import { upstox, asQuote, ticker, type Target } from './_shared/upstoxMarket';
+import { tradingSessions } from './_shared/marketSignals';
+import { indiaToday } from '../../src/lib/finder/input';
+import { requestData, upstox, asQuote, ticker, type Target } from './_shared/upstoxMarket';
 import type { Handler } from '@netlify/functions';
 import { getErrorStatusCode, verifyAuthorizedUser, supabaseAdmin } from './_shared/authGuard';
 import { checkRateLimit } from './_shared/rateLimiter';
@@ -67,7 +69,8 @@ export const handler: Handler = async (event) => {
       .single();
     if (settingsError) throw settingsError;
 
-    const primary=settings?.primary_market_provider;
+    const watchlist=isRecord(body) && body.watchlist===true;
+    const primary=watchlist?'upstox':settings?.primary_market_provider;
     const batch=primary==='upstox';
     if(!batch && items.length>50) return {statusCode:400,body:JSON.stringify({error:'Legacy providers support 50 items.'})};
     const targets:Target[]=items.flatMap(item=>{
@@ -75,6 +78,16 @@ export const handler: Handler = async (event) => {
       const symbol=item.symbol.trim().toUpperCase();
       return /^[A-Z0-9&-]{1,25}$/.test(symbol)?[{symbol,exchange:item.exchange}]:[];
     });
+    if(watchlist){
+      const day=indiaToday();
+      const [quotes,calendar]=await Promise.all([
+        upstox.quotes(targets),
+        Promise.all([requestData('/v2/market/timings/'+day,'timings'),requestData('/v2/market/holidays','holidays')])
+          .then(([hours,holidays])=>tradingSessions(day,hours,holidays)).catch(()=>null)
+      ]);
+      return {statusCode:200,headers:{'Cache-Control':'private, no-store'},
+        body:JSON.stringify({updated:[...quotes.values()],calendar})};
+    }
     const prices=batch?await upstox.quotes(targets).catch(()=>new Map()):new Map();
     let fallbackBudget=16;
     const outcomes = await mapWithConcurrency(items, 8, async (item) => {

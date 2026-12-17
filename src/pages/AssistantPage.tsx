@@ -12,6 +12,7 @@ export const AssistantPage: React.FC = () => {
     },
   ]);
   const [input, setInput] = useState('');
+  const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
 
   const sendMessage = async (e: React.FormEvent) => {
@@ -22,19 +23,28 @@ export const AssistantPage: React.FC = () => {
     const updatedHistory = [...messages, { role: 'user' as const, content: userMsg }];
     setMessages(updatedHistory);
     setInput('');
+    setError('');
     setSending(true);
 
     try {
       const res = await fetch('/api/ai-chat', {
         method: 'POST',
+        signal: AbortSignal.timeout(32000),
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ message: userMsg, history: updatedHistory }),
+        body: JSON.stringify({ message: userMsg, history: messages.slice(1).slice(-8) }),
       });
-      const data = await res.json();
-      setMessages([...updatedHistory, { role: 'assistant', content: data.reply || data.error }]);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || typeof data?.reply !== 'string' || !data.reply.trim()) {
+        throw new Error(typeof data?.error === 'string' ? data.error : 'The analyst is unavailable. Please retry.');
+      }
+      setMessages([...updatedHistory, { role: 'assistant', content: data.reply }]);
+    } catch (err) {
+      setMessages(messages);
+      setInput(userMsg);
+      setError(err instanceof Error && err.name === 'Error' ? err.message : 'Connection interrupted. Please retry.');
     } finally {
       setSending(false);
     }
@@ -64,8 +74,11 @@ export const AssistantPage: React.FC = () => {
         ))}
       </div>
 
+      {error && <p role="alert" className="mt-2 text-sm text-amber-300">{error}</p>}
       <form onSubmit={sendMessage} className="mt-3 flex gap-2">
         <input
+          disabled={sending}
+          maxLength={4000}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="e.g., Is my portfolio too concentrated in one sector? How should I invest ₹15,000?"

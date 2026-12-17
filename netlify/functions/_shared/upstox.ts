@@ -6,17 +6,17 @@ type ObjectRow = Record<string,unknown>;
 const object = (x:unknown):ObjectRow => x && typeof x==='object' && !Array.isArray(x) ? x as ObjectRow : {};
 const list = (x:unknown) => Array.isArray(x) ? x.map(object) : [];
 const str = (x:unknown) => typeof x==='string' ? x.trim() : '';
-function numeric(x:unknown) {
+export function numeric(x:unknown) {
   const v = typeof x==='number' ? x : /^-?\d+(\.\d+)?%?$/.test(str(x)) ? Number(str(x).replace('%','')) : NaN;
   return Number.isFinite(v) ? v : null;
 }
-function date(x:unknown) {
+export function date(x:unknown) {
   const match = /^([A-Za-z]{3}) (\d{4})$/.exec(str(x));
   if (!match) return '';
   const m = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ').indexOf(match[1]);
   return m<0 ? '' : new Date(Date.UTC(+match[2],m+1,0)).toISOString().slice(0,10);
 }
-function series(rows:unknown,category:string,asOf:string) {
+export function series(rows:unknown,category:string,asOf:string) {
   const values = new Map<string,number>();
   const row = list(rows).find(r=>r.category===category || r.particular===category);
   for (const item of list(row?.history)) {
@@ -116,8 +116,7 @@ export function summarise(parts:Parts,checked:string,warnings:string[]=[]):Snaps
 
 export class ProviderPause extends Error {}
 
-export async function analyseListing(listing:Listing,token:string) {
-  const checked=indiaToday();
+export function listingPaths(listing:Listing,checked:string) {
   const from=new Date(Date.parse(checked)-364*86400000).toISOString().slice(0,10);
   const base='/v2/fundamentals/'+listing.isin+'/';
   const key=encodeURIComponent(listing.exchange+'_EQ|'+listing.isin);
@@ -130,6 +129,12 @@ export async function analyseListing(listing:Listing,token:string) {
     ratios:base+'key-ratios',ownership:base+'share-holdings',actions:base+'corporate-actions',
     peers:base+'competitors',prices:'/v3/historical-candle/'+key+'/days/1/'+checked+'/'+from,
   };
+  return paths;
+}
+
+export async function analyseListing(listing:Listing,token:string) {
+  const checked=indiaToday();
+  const paths=listingPaths(listing,checked);
   const parts:Parts={}, warnings:string[]=[];
   const endpoints=Object.keys(paths) as (keyof Parts)[];
   // Cap concurrency and space requests. Never follow redirects with a bearer token.

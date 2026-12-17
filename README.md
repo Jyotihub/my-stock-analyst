@@ -14,6 +14,10 @@ Run `npm run typecheck`, `npm test` and `npm run build` before review. CI runs t
 
 Apply migration 012 and follow the [private monitoring setup and file list](UPSTOX.md) before enabling scheduled refresh. The owner can choose the fallback in Settings. The Alerts page shows threshold and token warnings.
 
+## Stock Research
+
+Apply [migration 013](supabase/migrations/013_research_evidence.sql) after 012, then apply [migration 014](supabase/migrations/014_entry_policy.sql) before generating new reports or enabling the monitor. Read the [calculation and data coverage notes](UPSTOX.md#stock-research) for model assumptions. Regenerate legacy reports to populate the evidence panel.
+
 ## Portfolio rules
 
 The Holdings form calls `record_transaction`. PostgreSQL derives the owner from the session, locks the position, inserts the event and recalculates the full history atomically. Transactions sort by trade date then ledger order. BUY and RIGHTS capitalize fees. SELL subtracts fees and proportional cost from proceeds. Closing a position clears cost basis. BONUS adds free shares. SPLIT uses new shares divided by old shares, rounding quantity to four decimals. DIVIDEND uses eligible shares times cash per share and tracks income separately. Enter the eligibility date when shares were held. Corporate actions carry zero fees. The database numeric results are authoritative. The TypeScript helper uses floating point for previews.

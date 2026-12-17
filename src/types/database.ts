@@ -31,6 +31,7 @@ export interface PortfolioHolding {
 }
 
 export interface StockPrice {
+  isin?: string | null;
   id: string;
   symbol: string;
   exchange: ExchangeType;
