@@ -14,13 +14,12 @@ const labels = {
   liquidity:'Median traded ₹ Cr',relative:'60-session excess return pp',trend:'200-session SMA ₹',receivableChange:'Δ receivable days',pledge:'Pledge %',
 };
 
-function Scenarios({c}:{c:Candidate}) {
+export function Scenarios({eps,price}:{eps:number;price:number}) {
   const [years,setYears] = useState(7);
   const [rate,setRate] = useState(15);
   const [pe,setPE] = useState(20);
-  const eps = Number(c.last?.payload.eps);
-  if (!(eps>0 && c.price>0)) return <p>Scenarios need positive annual EPS and price.</p>;
-  const reverse = scenario(eps,c.price,years,rate,pe);
+  if (!(eps>0 && price>0)) return <p>Scenarios need positive annual EPS and price.</p>;
+  const reverse = scenario(eps,price,years,rate,pe);
   return <div className="space-y-3">
     <h4>Scenario calculator</h4>
     <div className="flex flex-wrap gap-4">
@@ -33,7 +32,7 @@ function Scenarios({c}:{c:Candidate}) {
       <tbody>{['Stress','Bear','Base','Bull'].map((name,i)=>{
         const g = [-10,rate-10,rate,rate+10][i];
         const exit = [0.5,0.75,1,1.25][i]*pe;
-        const s = scenario(eps,c.price,years,g,exit);
+        const s = scenario(eps,price,years,g,exit);
         return <tr key={name}><td>{name}</td><td>{g}%</td><td>{exit}×</td><td>{formatINR(s.target)}</td>
           <td>{number(s.multiple,'×')}</td><td>{number(s.cagr,'%')}</td></tr>;
       })}</tbody>
@@ -51,7 +50,7 @@ export function Findings({report}:{report:Report}) {
   </div>;
 }
 
-function Research({isin,strategy,request,refresh}:{isin:string;strategy:Strategy;request:RequestReport;refresh:()=>void}) {
+export function Research({isin,strategy,request,refresh,publicOnly=false}:{publicOnly?:boolean;isin:string;strategy:Strategy;request:RequestReport;refresh:()=>void}) {
   const [report,setReport] = useState<Report>();
   const [note,setNote] = useState('');
   const [busy,setBusy] = useState(false);
@@ -61,7 +60,7 @@ function Research({isin,strategy,request,refresh}:{isin:string;strategy:Strategy
     try {
       let response = await request(isin,strategy,false);
       if (response.needsConfirmation) {
-        if (!window.confirm('No matching report. Reserve one monthly attempt? This sends the company, public financial metrics and flags for one Tavily advanced search (2 credits) and up to one Gemini request. Provider charges may apply even on failure.')) return;
+        if (!window.confirm(publicOnly ? 'Use one targeted report attempt for public research on your ticker and exchange? One Tavily search and up to one Gemini call. No Upstox financial data is sent.' : 'No matching report. Reserve one monthly attempt? This sends the company, public financial metrics and flags for one Tavily advanced search (2 credits) and up to one Gemini request. Provider charges may apply even on failure.')) return;
         response = await request(isin,strategy,true);
       }
       setReport(response.report);
@@ -109,7 +108,7 @@ export function Details({c,strategy,request,refresh}:{c:Candidate;strategy:Strat
           <td>{new URL(r.payload.source).hostname.endsWith('.invalid')?'Example':<a href={r.payload.source} target="_blank" rel="noreferrer">Open <ExternalLink className="inline" size={12}/></a>}</td></tr>)}</tbody>
       </table></div>
     </details>
-    <Scenarios c={c}/>
+    <Scenarios price={c.price} eps={Number(c.last?.payload.eps)}/>
     {request && <Research isin={c.isin} strategy={strategy} request={request} refresh={refresh}/>}
   </div>;
 }

@@ -112,3 +112,27 @@ test('finder access is owner-only, append-only and reservations enforce the mont
   expect(await reserve(hash,1)).toEqual({cached:{ok:true}});
   await db.exec('reset role');
 });
+
+test('batch owner isolation, exclusive lease, recovery and selective retry',async()=>{
+  const id='00000000-0000-4000-8000-000000000011';
+  const worker='00000000-0000-4000-8000-000000000012';
+  const claim=async(retry=false)=>(await db.query<{ok:boolean}>(
+    'select claim_finder_batch($1,$2,$3,$4) as ok',[owner,id,worker,retry])).rows[0].ok;
+  await db.exec(`insert into finder_batches(id,user_id,name,target,symbols)
+    values('${id}','${owner}','Test',10,'[{},{}]'); set role authenticated`);
+  expect((await db.query('select * from finder_batches')).rows).toHaveLength(1);
+  await expect(claim()).rejects.toThrow(/permission denied/);
+  await expect(db.exec("update finder_batches set target=20")).rejects.toThrow(/permission denied/);
+  await db.exec("set test.uid='12345678-1234-4123-8123-123456789abd'");
+  expect((await db.query('select * from finder_batches')).rows).toHaveLength(0);
+  await db.exec(`reset role;set test.uid='${owner}'; set role service_role`);
+  expect(await claim()).toBe(true);
+  expect(await claim()).toBe(false);
+  await db.exec("reset role; update finder_batches set updated_at=now()-interval '4 minutes'; set role service_role");
+  expect(await claim()).toBe(true);
+  await db.exec(`reset role;update finder_batches set status='completed',results='{"one":{"close":20},"two":{"error":"none"}}';set role service_role`);
+  expect(await claim()).toBe(false);
+  expect(await claim(true)).toBe(true);
+  await db.exec('reset role');
+  expect((await db.query('select results,processed from finder_batches')).rows).toEqual([{results:{one:{close:20}},processed:1}]);
+});

@@ -80,23 +80,24 @@ function getCandidateSources(value: unknown): CandidateSource[] {
   });
 }
 
+const Batches = React.lazy(() => import('./finder/Batches'));
 const Finder = React.lazy(() => import('./finder/Finder'));
 
 export const MultibaggerPage: React.FC = () => {
-  const [legacy, setLegacy] = useState(false);
+  const [tab, setTab] = useState(0);
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold tracking-tight">AI Multibagger Finder</h1>
-        <div className="flex rounded-lg bg-slate-900 p-1 text-xs">
-          {['Financial screen','Web discovery'].map((name, i) => (
-            <button key={name} aria-pressed={legacy === Boolean(i)} onClick={() => setLegacy(Boolean(i))}
+        <div className="flex flex-wrap rounded-lg bg-slate-900 p-1 text-xs">
+          {['Stock batches','Financial screen','Web discovery'].map((name, i) => (
+            <button key={name} aria-pressed={tab === i} onClick={() => setTab(i)}
               className="rounded-md px-4 py-2 text-slate-400 aria-pressed:bg-slate-700 aria-pressed:text-white">{name}</button>
           ))}
         </div>
       </div>
-      {legacy ? <WebDiscovery /> : (
-        <React.Suspense fallback={<p>Loading financial screen...</p>}><Finder /></React.Suspense>
+      {tab === 2 ? <WebDiscovery /> : (
+        <React.Suspense fallback={<p>Loading financial screen...</p>}>{tab === 0 ? <Batches /> : <Finder />}</React.Suspense>
       )}
     </div>
   );

@@ -19,3 +19,7 @@ Market data stays keyed by symbol and exchange through provider fallback. Unknow
 ## AI Multibagger Finder
 
 Open **AI Multibagger Finder** and choose **Try example** for a fictional, provider-free walkthrough. See the [Finder guide](FINDER_GUIDE.md) for CSV templates, eligibility checks, scenario assumptions and optional targeted research. Saving records needs migration 010. Existing news scans remain under **Web discovery**.
+
+### Screener shortlists with Upstox
+
+For the Stock batches tab, apply migration 011 after 010 and set the server-only UPSTOX_ANALYTICS_TOKEN. Use Netlify Dev. Paste up to 50 tickers or upload the [example format](public/shortlist.csv). Review the [batch workflow and scoring rules](FINDER_GUIDE.md#stock-batches) before enabling a live run. The token is optional for other tabs.

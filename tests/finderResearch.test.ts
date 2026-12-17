@@ -25,8 +25,8 @@ vi.mock('../netlify/functions/_shared/geminiChat',()=>({requestGeminiChatComplet
 vi.mock('../src/lib/finder/store',async importOriginal=>({
   ...await importOriginal<typeof import('../src/lib/finder/store')>(),loadInputs:mock.load,
 }));
-const post = async (confirm:boolean) => {
-  const res = await handler({httpMethod:'POST',body:JSON.stringify({isin:'INE000Z01019',strategy:'Balanced',confirm})} as HandlerEvent,
+const post = async (confirm:boolean,batchId?:string) => {
+  const res = await handler({httpMethod:'POST',body:JSON.stringify({isin:'INE000Z01019',strategy:'Balanced',confirm,batchId})} as HandlerEvent,
     {} as HandlerContext,()=>{});
   if (!res?.body) throw Error('missing response');
   return {status:res.statusCode,...JSON.parse(res.body)};
@@ -90,4 +90,26 @@ test('a single AI request retains only cited topics from matching recent sources
   expect(mock.ai).toHaveBeenCalledTimes(1);
   expect(mock.ai.mock.calls[0][0].singleAttempt).toBe(true);
   expect(mock.save).toHaveBeenCalledOnce();
+});
+
+test('batch reports require a finalist and keep provider data out of external requests',async()=>{
+  const isin='INE000Z01019', batchId='00000000-0000-4000-8000-000000000011';
+  const symbol={isin,symbol:'DEMOA',exchange:'NSE',name:'Private name'};
+  const batch={symbols:[symbol],target:10,results:{}};
+  mock.read.mockResolvedValueOnce({data:batch});
+  expect((await post(true,batchId)).status).toBe(422);
+  const snapshot={
+    years:[2025,2024,2023,2022].map((y,i)=>({period:y+'-03-31',sales:200-i*40,eps:100-i*20,
+      cfo:40,profit:30,operating:50})),
+    sector:'Private sector',checked:'2025-06-30',tradingDay:'2025-06-30',close:12345,sessions:200,
+    pe:15,sectorPE:22,roe:25,roce:30,sma:100,momentum:5,
+  };
+  mock.read.mockResolvedValueOnce({data:{...batch,results:{[isin]:snapshot}}});
+  const url='https://example.org/report';
+  mock.search.mockResolvedValue([{title:'DEMOA results',content:'Quarterly revenues',url,published_date:indiaToday()}]);
+  mock.ai.mockResolvedValue(JSON.stringify({Business:{text:'Check the filing',url}}));
+  expect((await post(true,batchId)).status).toBe(200);
+  const payload=JSON.stringify([mock.search.mock.calls,mock.ai.mock.calls]);
+  expect(payload).toContain('DEMOA');
+  expect(payload).not.toMatch(/12345|Private name|Private sector|INE000Z01019/);
 });
